@@ -51,6 +51,19 @@ export GRADLE_USER_HOME=/path/to/gradle-home
 
 产物：`app/build/outputs/apk/universalGenericNormal/debug/StarRiverTV-v<版本>-debug-*.apk`
 
+### 测试
+
+```bash
+./gradlew :app:testUniversalGenericNormalDebugUnitTest
+```
+
+118 个用例。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
+
+注意两点：
+
+- Robolectric 首次运行会从 Maven 下载 `android-all` 运行时 jar（约 100MB），**需要网络**；之后可离线。
+- 测试 JVM 的 `user.home` 已在 `app/build.gradle` 的 `testOptions` 里固定到 `app/build/robolectric-home`，因为容器/CI 里 `HOME` 常常不可写，Robolectric 默认写 `~/.m2` 会失败。
+
 ### 构建变体
 
 三个维度：`abi × brand × mode`

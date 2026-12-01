@@ -153,6 +153,22 @@ android {
         targetCompatibility JavaVersion.VERSION_1_8
     }
 
+    testOptions {
+        unitTests {
+            // Robolectric 需要真实的合并资源与 manifest
+            includeAndroidResources = true
+            returnDefaultValues = true
+            all {
+                // Robolectric 把 android-all 运行时 jar 缓存在 ~/.m2。
+                // CI / 容器里 HOME 常常不可写，这里固定到 build 目录下，保证可复现。
+                def testHome = new File(buildDir, 'robolectric-home')
+                testHome.mkdirs()
+                environment 'HOME', testHome.absolutePath
+                systemProperty 'user.home', testHome.absolutePath
+            }
+        }
+    }
+
     lintOptions {
         checkReleaseBuilds false
         abortOnError false
@@ -169,6 +185,8 @@ android {
 
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    // 运行时验证：在 JVM 里真跑 Activity / 资源解析（无真机时的替代手段）
+    testImplementation 'org.robolectric:robolectric:4.11.1'
     constraints {
         implementation("org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.0") {
             because("kotlin-stdlib-jdk7 is now a part of kotlin-stdlib")
