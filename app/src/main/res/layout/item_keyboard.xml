@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 搜索页拼音按钮 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="@dimen/vs_45"
+    android:layout_gravity="center"
+    android:layout_margin="@dimen/vs_3"
+    android:background="@drawable/shape_user_focus"
+    android:focusable="true">
+
+    <TextView
+        android:id="@+id/keyName"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:duplicateParentState="true"
+        android:gravity="center"
+        android:textAlignment="gravity"
+        android:textColor="@color/st_accent_focus_text"
+        android:textSize="@dimen/st_text_tab"
+        android:textStyle="bold" />
+</FrameLayout>

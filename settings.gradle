@@ -1,0 +1,4 @@
+rootProject.name = "StarRiverTV"
+include ':app'
+include ':quickjs'
+include ':pyramid'

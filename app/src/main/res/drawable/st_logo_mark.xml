@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 星河 TV 标志：星蓝播放三角 + 右上角的四芒星。与启动图标、Banner 同一几何语言
+     （图标与 banner 由 tools/brand/gen_art.py 生成）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="21dp"
+    android:height="24dp"
+    android:viewportWidth="53"
+    android:viewportHeight="61">
+    <!-- 画布紧贴图形裁切，左缘就是三角左缘，便于与文字左对齐 -->
+    <group
+        android:translateX="-23.5"
+        android:translateY="-19.5">
+    <path
+        android:fillColor="#6C8CFF"
+        android:pathData="M23.5,32 L23.5,73 Q23.5,80.5 29.98,76.72 L65.02,56.28 Q71.5,52.5 65.02,48.72 L29.98,28.28 Q23.5,24.5 23.5,32 Z" />
+    <path
+        android:fillColor="#FFE9C4"
+        android:pathData="M67.5,19.5 C68.6,25.4 69.6,26.4 76.5,28.5 C69.6,30.6 68.6,31.6 67.5,37.5 C66.4,31.6 65.4,30.6 58.5,28.5 C65.4,26.4 66.4,25.4 67.5,19.5 Z" />
+    </group>
+</vector>
