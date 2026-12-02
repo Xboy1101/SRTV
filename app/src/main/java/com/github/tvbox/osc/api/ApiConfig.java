@@ -468,6 +468,10 @@ public class ApiConfig {
             sb.setCategories(DefaultConfig.safeJsonStringList(obj, "categories"));
             sb.setClickSelector(DefaultConfig.safeJsonString(obj, "click", ""));
             sb.setStyle(DefaultConfig.safeJsonString(obj, "style", ""));
+            // 内容安全：已知投毒/不可信站点直接跳过（随上游 v1.0.24 引入）
+            if (com.github.tvbox.osc.util.ContentSafetyFilter.isBlockedSourceKey(siteKey)) {
+                continue;
+            }
             if (firstSite == null && sb.getHide() == 0)
                 firstSite = sb;
             if (defaultMovieSite == null && sb.getHide() == 0 && "电影天堂".equals(sb.getName()))

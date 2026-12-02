@@ -466,6 +466,8 @@ public final class SmartSourceResolver {
         for (Movie.Video v : videos) {
             if (v == null || TextUtils.isEmpty(v.name)) continue;
             if (WorkExclusionStore.isExcluded(query, v.sourceKey, v.id)) continue;
+            // 内容安全：成人分类 / 电影解说 / 黑名单站点不进候选（随上游 v1.0.24 引入）
+            if (ContentSafetyFilter.isBlockedRecord(v.sourceKey, v.type, v.name)) continue;
             int m = SourceRanker.titleMatch(query, v.name);
             if (m > bestMatch) {
                 bestMatch = m;
