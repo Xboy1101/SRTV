@@ -48,6 +48,13 @@ public class ControlManager {
     }
 
     public String getAddress(boolean local) {
+        // 打开配置页时服务可能还没起来（或被系统回收），这里兜底启动一次，避免拿到空地址
+        if (mServer == null || !mServer.isStarting()) {
+            startServer();
+        }
+        if (mServer == null) {
+            return "";
+        }
         return local ? mServer.getLoadAddress() : mServer.getServerAddress();
     }
 

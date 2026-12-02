@@ -99,8 +99,9 @@ public class RemoteServer extends NanoHTTPD {
     }
 
     public RemoteServer(int port, Context context) {
-        // 只绑定本机回环地址：v1.0.20 起去掉手机推送 / 远程搜索，局域网与外部设备无法访问这个服务
-        super("127.0.0.1", port);
+        // 绑定全部网卡，让同一局域网内的手机/电脑可以打开配置页。
+        // 访问控制仍由 serve() 里的 isPrivateClient() 把关：只接受回环 / 私有网段 / 链路本地地址。
+        super(port);
         mContext = context;
         addGetRequestProcess();
         addPostRequestProcess();
@@ -394,33 +395,61 @@ public class RemoteServer extends NanoHTTPD {
         return newFixedLengthResponse(status, "application/json", text);
     }
 
-    @SuppressLint("DefaultLocale")
+    /**
+     * 取本机在局域网里的 IPv4 地址。
+     *
+     * <p>旧实现只看 WifiManager：有线电视盒子没有 WiFi 时恒为 0，回退分支又只认
+     * {@code eth\d+} / {@code wlan0} 两种网卡名，取不到就返回 {@code 0.0.0.0}，
+     * 二维码扫出来是个打不开的地址。现在优先问系统「当前活动网络」的链路地址，
+     * 再回退遍历网卡并跳过 tun / docker 等虚拟网卡，优先私有网段。
+     */
     public static String getLocalIPAddress(Context context) {
-        WifiManager wifiManager = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
-        int ipAddress = wifiManager.getConnectionInfo().getIpAddress();
-        if (ipAddress == 0) {
-            try {
-                Enumeration < NetworkInterface > enumerationNi = NetworkInterface.getNetworkInterfaces();
-                while (enumerationNi.hasMoreElements()) {
-                    NetworkInterface networkInterface = enumerationNi.nextElement();
-                    String interfaceName = networkInterface.getDisplayName();
-                    if (ETH_PATTERN.matcher(interfaceName).matches() || interfaceName.equals("wlan0")) {
-                        Enumeration < InetAddress > enumIpAddr = networkInterface.getInetAddresses();
-                        while (enumIpAddr.hasMoreElements()) {
-                            InetAddress inetAddress = enumIpAddr.nextElement();
-                            if (!inetAddress.isLoopbackAddress() && inetAddress instanceof Inet4Address) {
-                                return inetAddress.getHostAddress();
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                android.net.Network active = cm.getActiveNetwork();
+                if (active != null) {
+                    android.net.LinkProperties lp = cm.getLinkProperties(active);
+                    if (lp != null) {
+                        for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                            InetAddress a = la.getAddress();
+                            if (a instanceof Inet4Address && !a.isLoopbackAddress() && !a.isLinkLocalAddress()) {
+                                return a.getHostAddress();
                             }
                         }
                     }
                 }
-            } catch (SocketException e) {
-                e.printStackTrace();
             }
-        } else {
-            return String.format("%d.%d.%d.%d", (ipAddress & 0xff), (ipAddress >> 8 & 0xff), (ipAddress >> 16 & 0xff), (ipAddress >> 24 & 0xff));
+        } catch (Throwable ignored) {
         }
-        return "0.0.0.0";
+        try {
+            java.util.Enumeration<NetworkInterface> nis = NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
+            while (nis != null && nis.hasMoreElements()) {
+                NetworkInterface ni = nis.nextElement();
+                if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(java.util.Locale.ROOT);
+                if (name.startsWith("tun") || name.startsWith("tap") || name.startsWith("docker")
+                        || name.startsWith("veth") || name.startsWith("rmnet") || name.startsWith("p2p")) {
+                    continue;
+                }
+                java.util.Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress a = addrs.nextElement();
+                    if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
+                    String host = a.getHostAddress();
+                    if (host.startsWith("192.168.") || host.startsWith("10.")
+                            || host.matches("^172\\.(1[6-9]|2\\d|3[01])\\..*")) {
+                        return host;
+                    }
+                    if (fallback == null) fallback = host;
+                }
+            }
+            if (fallback != null) return fallback;
+        } catch (Throwable ignored) {
+        }
+        return "127.0.0.1";
     }
 
     String fileTime(long time, String fmt) {

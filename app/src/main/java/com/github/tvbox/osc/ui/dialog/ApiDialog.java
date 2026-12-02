@@ -253,6 +253,13 @@ public class ApiDialog extends BaseDialog {
 
     private void refreshQRCode() {
         String address = ControlManager.get().getAddress(false);
+        if (address == null || address.isEmpty()
+                || address.contains("127.0.0.1") || address.contains("0.0.0.0")) {
+            // 取不到局域网地址时不要把错误地址画成二维码，否则扫了也打不开
+            tvAddress.setText("未能获取局域网地址：请确认本机已连接 WiFi 或有线网络，然后重新打开本页");
+            ivQRCode.setImageBitmap(null);
+            return;
+        }
         tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
         ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, AutoSizeUtils.mm2px(getContext(), 300), AutoSizeUtils.mm2px(getContext(), 300)));
     }
