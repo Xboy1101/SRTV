@@ -91,17 +91,9 @@ public class ApiDialog extends BaseDialog {
                 } else if (newApi.startsWith("./")) {
                     newApi = newApi.replace("./", "clan://localhost/");
                 }
-                if (!newApi.isEmpty()) {
-                    ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-                    if (!history.contains(newApi))
-                        history.add(0, newApi);
-                    if (history.size() > 20)
-                        history.remove(20);
-                    Hawk.put(HawkConfig.API_HISTORY, history);
-                    listener.onchange(newApi);
-                    dismiss();
-                }
-                // Capture Live input into Settings & Live History (max 20)
+                // 先把所有字段无条件落库，最后再回调。
+                // 调用方（关于页 / 首页）在回调里会重启进程，若像旧实现那样先回调再存直播/EPG/代理，
+                // 进程被 kill 之后这几项就丢了——表现为「只改直播源保存不成功」。
                 Hawk.put(HawkConfig.LIVE_URL, newLive);
                 if (!newLive.isEmpty()) {
                     ArrayList<String> liveHistory = Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>());
@@ -111,7 +103,6 @@ public class ApiDialog extends BaseDialog {
                         liveHistory.remove(20);
                     Hawk.put(HawkConfig.LIVE_HISTORY, liveHistory);
                 }
-                // Capture EPG input into Settings
                 Hawk.put(HawkConfig.EPG_URL, newEPG);
                 if (!newEPG.isEmpty()) {
                     ArrayList<String> EPGHistory = Hawk.get(HawkConfig.EPG_HISTORY, new ArrayList<String>());
@@ -121,8 +112,26 @@ public class ApiDialog extends BaseDialog {
                         EPGHistory.remove(20);
                     Hawk.put(HawkConfig.EPG_HISTORY, EPGHistory);
                 }
-                // Capture oroxy server input into Settings
                 Hawk.put(HawkConfig.PROXY_SERVER, newProxyServer);
+
+                // 点播配置地址：留空表示回退内置默认配置（删掉 key 而不是写入空串）
+                if (newApi.isEmpty()) {
+                    Hawk.delete(HawkConfig.API_URL);
+                } else {
+                    ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+                    if (!history.contains(newApi))
+                        history.add(0, newApi);
+                    if (history.size() > 20)
+                        history.remove(20);
+                    Hawk.put(HawkConfig.API_HISTORY, history);
+                    Hawk.put(HawkConfig.API_URL, newApi);
+                }
+
+                // 全部写完再通知调用方（可能重启进程）并关闭弹窗
+                if (listener != null) {
+                    listener.onchange(newApi);
+                }
+                dismiss();
             }
         });
         findViewById(R.id.apiHistory).setOnClickListener(new View.OnClickListener() {

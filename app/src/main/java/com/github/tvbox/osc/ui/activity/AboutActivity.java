@@ -73,10 +73,8 @@ public class AboutActivity extends BaseActivity {
      */
     private void showConfigDialog() {
         ApiDialog dialog = new ApiDialog(this);
-        dialog.setOnListener(api -> {
-            Hawk.put(com.github.tvbox.osc.util.HawkConfig.API_URL, api);
-            DefaultConfig.restartApp();
-        });
+        // ApiDialog 已在回调前把所有字段落库，这里只需重启生效
+        dialog.setOnListener(api -> DefaultConfig.restartApp());
         dialog.show();
     }
 }

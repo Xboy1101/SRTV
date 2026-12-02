@@ -710,11 +710,8 @@ public class HomeActivity extends BaseActivity {
                         // 直接把配置弹窗打开，比让用户自己去找「关于」更快。
                         com.github.tvbox.osc.ui.dialog.ApiDialog apiDialog =
                                 new com.github.tvbox.osc.ui.dialog.ApiDialog(HomeActivity.this);
-                        apiDialog.setOnListener(api -> {
-                            com.orhanobut.hawk.Hawk.put(
-                                    com.github.tvbox.osc.util.HawkConfig.API_URL, api);
-                            com.github.tvbox.osc.util.DefaultConfig.restartApp();
-                        });
+                        // ApiDialog 已在回调前把所有字段落库，这里只需重启生效
+                        apiDialog.setOnListener(api -> com.github.tvbox.osc.util.DefaultConfig.restartApp());
                         apiDialog.show();
                     }
 
