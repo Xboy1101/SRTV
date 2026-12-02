@@ -22,6 +22,7 @@ import com.hjq.permissions.OnPermissionCallback;
 import com.hjq.permissions.XXPermissions;
 import com.orhanobut.hawk.Hawk;
 
+import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 import org.jetbrains.annotations.NotNull;
@@ -248,6 +249,9 @@ public class ApiDialog extends BaseDialog {
                 }
             }
         });
+        // 注册 EventBus：手机网页推送时实时回填到输入框（真正落库由 ApiPushReceiver 负责）
+        EventBus.getDefault().register(this);
+        setOnDismissListener(dialog -> EventBus.getDefault().unregister(this));
         refreshQRCode();
     }
 

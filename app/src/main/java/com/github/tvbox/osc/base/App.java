@@ -106,6 +106,9 @@ public class App extends MultiDexApplication {
         EpgUtil.init();
         // 初始化Web服务器
         ControlManager.init(this);
+        // 手机网页推送配置：服务端只往 EventBus post 事件，这里全局注册一个接收器落地，
+        // 否则配置页没打开时推送会被静默丢弃
+        org.greenrobot.eventbus.EventBus.getDefault().register(new com.github.tvbox.osc.server.ApiPushReceiver());
         //初始化数据库
         AppDataManager.init();
         LoadSir.beginBuilder()
