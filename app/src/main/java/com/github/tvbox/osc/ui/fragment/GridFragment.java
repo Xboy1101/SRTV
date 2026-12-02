@@ -709,7 +709,8 @@ public class GridFragment extends BaseLazyFragment {
                     } else {
                         // 单击海报静默优选最快可播源（电影直达播放，剧集进优选详情）
                         if (video.name != null && !video.name.trim().isEmpty()) {
-                            SmartSourceResolver.resolveAndOpen(mActivity, video.name);
+                            SmartSourceResolver.resolveAndOpen(mActivity, video.name,
+                                    video.sourceKey, video.id);
                         } else if (video.id != null && !video.id.isEmpty() && !video.id.startsWith("msearch:")) {
                             jumpActivity(DetailActivity.class, bundle);
                         } else {

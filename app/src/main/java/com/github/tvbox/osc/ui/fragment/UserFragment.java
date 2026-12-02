@@ -746,7 +746,7 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             return;
         }
         if (vod.name != null && !vod.name.trim().isEmpty()) {
-            SmartSourceResolver.resolveAndOpen(mActivity, vod.name);
+            SmartSourceResolver.resolveAndOpen(mActivity, vod.name, vod.sourceKey, vod.id);
             return;
         }
         Intent newIntent = new Intent(mContext, Hawk.get(HawkConfig.FAST_SEARCH_MODE, false) ? FastSearchActivity.class : SearchActivity.class);

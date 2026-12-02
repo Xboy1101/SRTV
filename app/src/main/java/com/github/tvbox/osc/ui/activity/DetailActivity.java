@@ -136,6 +136,8 @@ public class DetailActivity extends BaseActivity {
     private Movie.Video mVideo;
     private VodInfo vodInfo;
     private String preferredFlag;
+    /** 由海报点击链路带入：详情页加载完直接起播（等价于点第一集） */
+    private boolean autoPlay = false;
     private boolean userPickedFlag = false;
     private java.util.concurrent.ExecutorService lineProbeExecutor;
     private java.util.concurrent.atomic.AtomicBoolean lineProbeCancelled;
@@ -636,7 +638,22 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void jumpToPlay() {
-        if (vodInfo != null && vodInfo.seriesMap.get(vodInfo.playFlag).size() > 0) {
+        // 线路（seriesFlags）可能有多条，playFlag 也可能来自历史记录里已失效的线路：
+        // 这里做一次兜底，避免 seriesMap.get(null) 空指针、或拿到空列表导致「点了没反应」
+        if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) return;
+        java.util.List<VodInfo.VodSeries> playList = vodInfo.seriesMap.get(vodInfo.playFlag);
+        if (playList == null || playList.isEmpty()) {
+            for (String flag : vodInfo.seriesMap.keySet()) {
+                java.util.List<VodInfo.VodSeries> candidate = vodInfo.seriesMap.get(flag);
+                if (candidate != null && !candidate.isEmpty()) {
+                    vodInfo.playFlag = flag;
+                    playList = candidate;
+                    break;
+                }
+            }
+        }
+        if (playList == null || playList.isEmpty()) return;
+        {
             preFlag = vodInfo.playFlag;
             Bundle bundle = new Bundle();
             //保存历史
@@ -908,6 +925,10 @@ public class DetailActivity extends BaseActivity {
                             llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
                             llPlayerFragmentContainerBlock.requestFocus();
                             toggleSubtitleTextSize();
+                        } else if (autoPlay) {
+                            // 从海报点进来：详情页数据就绪后直接起播，不用再点一次
+                            autoPlay = false;
+                            jumpToPlay();
                         }
                     } else {
                         mGridViewFlag.setVisibility(View.GONE);
@@ -945,6 +966,7 @@ public class DetailActivity extends BaseActivity {
         Intent intent = getIntent();
         if (intent != null && intent.getExtras() != null) {
             Bundle bundle = intent.getExtras();
+            autoPlay = bundle.getBoolean("autoPlay", false);
             candidateToken = bundle.getString(PlaybackCandidates.EXTRA_TOKEN, null);
             preferredFlag = bundle.getString(SmartSourceResolver.EXTRA_PREFERRED_FLAG, null);
             String preloadedToken = bundle.getString(SmartSourceResolver.EXTRA_PRELOADED_TOKEN, null);

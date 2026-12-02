@@ -50,10 +50,12 @@ public final class SmartSourceResolver {
     public static final String EXTRA_PRELOADED_TOKEN = "preloadedVodToken";
     public static final String EXTRA_PREFERRED_FLAG = "preferredFlag";
 
-    private static final long TOTAL_TIMEOUT_MS = 5500L;
-    private static final long PARTIAL_MATCH_ACCEPT_MS = 3200L;
+    // 优选窗口：站点搜索单次连接超时 2.8s、读取超时 3.8s（见 SourceFetcher），
+    // 原来 5.5s 的总超时经常在搜索结果回来之前就到期，导致明明有可播源却降级到搜索页。
+    private static final long TOTAL_TIMEOUT_MS = 12000L;
+    private static final long PARTIAL_MATCH_ACCEPT_MS = 6000L;
     private static final long SD_FALLBACK_WINDOW_MS = 1500L;
-    private static final int SEARCH_THREADS = 6;
+    private static final int SEARCH_THREADS = 12;
     private static final int PROBE_THREADS = 4;
     private static final int MAX_CANDIDATES_TO_PROBE = 14;
 
@@ -96,6 +98,49 @@ public final class SmartSourceResolver {
     public static VodInfo takePreloadedVod(String token) {
         if (token == null) return null;
         return PRELOADED_CACHE.remove(token);
+    }
+
+    /** 兜底：直接打开海报所属站点的详情页（不做搜索，最快） */
+    private static void openFallbackDetail(Activity activity, String query,
+                                           String sourceKey, String vodId) {
+        if (activity == null || activity.isFinishing()) return;
+        if (TextUtils.isEmpty(sourceKey) || TextUtils.isEmpty(vodId)) {
+            openManualSearch(activity, query);
+            return;
+        }
+        Bundle bundle = new Bundle();
+        bundle.putString("id", vodId);
+        bundle.putString("sourceKey", sourceKey);
+        bundle.putString("title", query);
+        bundle.putBoolean("autoPlay", true);
+        Intent intent = new Intent(activity, DetailActivity.class);
+        intent.putExtras(bundle);
+        activity.startActivity(intent);
+    }
+
+    /**
+     * 降级：优选超时但已搜到同名结果时，直接打开排名最高的详情页（带上其余同名站点，播中仍可自动换源）。
+     * 一个都没搜到时才回落到聚合搜索页。
+     */
+    private static void openBestMatchDetail(Activity activity, List<Movie.Video> matched,
+                                            String query, Map<String, Long> siteElapsed) {
+        if (activity == null || activity.isFinishing()) return;
+        if (matched == null || matched.isEmpty()) {
+            openManualSearch(activity, query);
+            return;
+        }
+        List<Movie.Video> ranked = SourceRanker.rank(new ArrayList<>(matched),
+                SearchResultMerger.VIDEO_KEYS, query, SiteQualityStore.quality(), siteElapsed);
+        Movie.Video best = ranked.isEmpty() ? matched.get(0) : ranked.get(0);
+        Bundle bundle = new Bundle();
+        bundle.putString("id", best.id);
+        bundle.putString("sourceKey", best.sourceKey);
+        bundle.putString("title", best.name != null && !best.name.trim().isEmpty() ? best.name : query);
+        bundle.putBoolean("autoPlay", true);
+        SearchResultMerger.putCandidates(bundle, ranked, best);
+        Intent intent = new Intent(activity, DetailActivity.class);
+        intent.putExtras(bundle);
+        activity.startActivity(intent);
     }
 
     /** 直接打开聚合搜索页（供长按海报手动选源或兜底降级使用） */
@@ -145,11 +190,24 @@ public final class SmartSourceResolver {
      * 单击海报启动无感优选可播源流程。
      */
     public static void resolveAndOpen(Activity activity, String rawTitle) {
+        resolveAndOpen(activity, rawTitle, null, null);
+    }
+
+    /**
+     * 同上，但额外带上「海报本来所属的站点 + 影片 id」作为兜底：
+     * 站点搜索全都没命中（片名与站点内名称不一致、站点超时等）时，直接打开这个站点的详情页，
+     * 而不是把用户丢到聚合搜索页自己挑源。
+     */
+    public static void resolveAndOpen(Activity activity, String rawTitle,
+                                      String fallbackSourceKey, String fallbackVodId) {
         if (activity == null || activity.isFinishing() || TextUtils.isEmpty(rawTitle)) return;
         final String title = rawTitle.trim();
+        final String fbSource = TextUtils.isEmpty(fallbackSourceKey) ? null : fallbackSourceKey;
+        final String fbVodId = TextUtils.isEmpty(fallbackVodId) || fallbackVodId.startsWith("msearch:")
+                ? null : fallbackVodId;
         final List<SourceBean> sites = pickSearchSites(title);
         if (sites.isEmpty()) {
-            openManualSearch(activity, title);
+            openFallbackDetail(activity, title, fbSource, fbVodId);
             return;
         }
 
@@ -214,8 +272,12 @@ public final class SmartSourceResolver {
                 if (activity.isFinishing()) return;
                 if (finalHit != null) {
                     launchResolved(activity, finalHit, allMatched, title, siteElapsed);
+                } else if (fbSource != null && fbVodId != null) {
+                    // 海报本来就有明确站点：优先回它自己的详情页，用户点进去就能选集起播
+                    openFallbackDetail(activity, title, fbSource, fbVodId);
                 } else {
-                    openManualSearch(activity, title);
+                    // 没有兜底站点时，只要搜到了同名结果就进详情页，最后才回落到聚合搜索页
+                    openBestMatchDetail(activity, allMatched, title, siteElapsed);
                 }
             });
         };
@@ -355,6 +417,8 @@ public final class SmartSourceResolver {
             bundle.putString("sourceKey", sourceKey);
             if (preloadToken != null) bundle.putString(EXTRA_PRELOADED_TOKEN, preloadToken);
             if (!TextUtils.isEmpty(vodInfo.playFlag)) bundle.putString(EXTRA_PREFERRED_FLAG, vodInfo.playFlag);
+            // 多集 / 多线路：进详情页后也直接起播第一集（用户从海报点进来就是要看片）
+            bundle.putBoolean("autoPlay", true);
             Intent intent = new Intent(activity, DetailActivity.class);
             intent.putExtras(bundle);
             activity.startActivity(intent);
