@@ -6,8 +6,8 @@ def static buildTime() {
     return new Date().format("yyyyMMdd_HHmm", TimeZone.getTimeZone("GMT+08:00"))
 }
 
-def appVersionCode = 6
-def appVersionName = "1.2.3"
+def appVersionCode = 7
+def appVersionName = "1.3.0"
 def releaseStoreFilePath = (findProperty("YIWANTV_RELEASE_STORE_FILE") ?: System.getenv("YIWANTV_RELEASE_STORE_FILE")) as String
 def releaseStorePassword = (findProperty("YIWANTV_RELEASE_STORE_PASSWORD") ?: System.getenv("YIWANTV_RELEASE_STORE_PASSWORD")) as String
 def releaseKeyAlias = (findProperty("YIWANTV_RELEASE_KEY_ALIAS") ?: System.getenv("YIWANTV_RELEASE_KEY_ALIAS")) as String
@@ -231,14 +231,14 @@ dependencies {
     implementation 'com.orhanobut:hawk:2.0.1'
     implementation 'net.sourceforge.streamsupport:android-retrofuture:1.7.4'
     implementation 'androidx.annotation:annotation:1.8.2'
-    implementation "androidx.media3:media3-exoplayer:1.3.1"
-    implementation "androidx.media3:media3-ui:1.3.1"
-    implementation "androidx.media3:media3-exoplayer-dash:1.3.1"
-    implementation "androidx.media3:media3-exoplayer-hls:1.3.1"
-    implementation "androidx.media3:media3-exoplayer-rtsp:1.3.1"
-    implementation "androidx.media3:media3-datasource-rtmp:1.3.1"
-    implementation 'androidx.media3:media3-common:1.3.1'
-    implementation "com.github.anilbeesetti.nextlib:nextlib-media3ext:0.7.1"
+    implementation "androidx.media3:media3-exoplayer:1.4.1"
+    implementation "androidx.media3:media3-ui:1.4.1"
+    implementation "androidx.media3:media3-exoplayer-dash:1.4.1"
+    implementation "androidx.media3:media3-exoplayer-hls:1.4.1"
+    implementation "androidx.media3:media3-exoplayer-rtsp:1.4.1"
+    implementation "androidx.media3:media3-datasource-rtmp:1.4.1"
+    implementation 'androidx.media3:media3-common:1.4.1'
+    implementation "com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.2"
 
     // 阿里云播放器已移除：native 库未打包、设置项已删，编译依赖一并去除（xyz.doikki.videoplayer.aliplayer 同步删除）
     implementation 'xyz.doikki.android.dkplayer:dkplayer-ui:3.3.7'

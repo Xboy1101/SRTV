@@ -2,6 +2,13 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## v1.3.0（播放内核升级：Media3 1.3.1 → 1.4.1）
+
+- ExoPlayer / Media3 全系（exoplayer、ui、dash、hls、rtsp、rtmp、common）从 **1.3.1 升到 1.4.1**。
+- 扩展 `nextlib-media3ext` 0.7.1 → **0.8.2**（对应 media3 1.4.x，播放时画面增强/缩放相关）。
+- 构建链未改动（AGP 7.4.2 / Gradle 7.5 / compileSdk 34），自研的 `ExoMediaSourceHelper`、`WarmMediaDataSource`（首片流共享）、`PlaylistFilter`（HLS 去广告）无需改动即可编译通过。
+- 依赖解析确认：运行时 classpath 上所有 media3 组件统一为 1.4.1，无版本混用。
+
 ## v1.2.3（修复手机网页推送配置不生效）
 
 - **根因**：`/action` 推送只是往 EventBus post 事件，而唯一声明了 `@Subscribe` 的 `ApiDialog` 从未 `EventBus.register(this)`，事件无人接收被静默丢弃——所以手机上点了保存，App 里毫无变化。
