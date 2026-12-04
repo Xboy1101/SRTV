@@ -103,19 +103,25 @@ public final class LiveGroupNormalizer {
                 if (isBlank(channelName.display)) continue;
                 String groupName;
                 String password = entry.password == null ? "" : entry.password;
+                String rawGroup = cleanGroupName(entry.group);
+                boolean hasSourceGroup = !isBlank(rawGroup)
+                        && !LiveSourceParser.UNGROUPED.equals(rawGroup);
+                boolean autoGroup = false;
                 if (!password.isEmpty()) {
                     // 带密码的分组（仅配置自带源）独立保留，不并入标准分组
-                    groupName = cleanGroupName(entry.group);
+                    groupName = rawGroup;
+                } else if (hasSourceGroup) {
+                    // 源里带了分组名：原样沿用，不再按关键词重新归类
+                    groupName = rawGroup;
                 } else {
-                    groupName = standardGroupOf(entry.group);
-                    if (channelName.forcedGroup != null && canForceGroup(groupName, channelName.forcedGroup)) {
-                        groupName = channelName.forcedGroup;
-                    }
+                    // 源里没分组（group-title 缺失 / 未分组）：按频道名自动归类
+                    groupName = channelName.forcedGroup != null ? channelName.forcedGroup : GROUP_OTHER;
+                    autoGroup = true;
                 }
                 String groupKey = groupName + "\u0000" + password;
                 GroupBuilder group = groupMap.get(groupKey);
                 if (group == null) {
-                    group = new GroupBuilder(groupName, password);
+                    group = new GroupBuilder(groupName, password, autoGroup, groupMap.size());
                     groupMap.put(groupKey, group);
                 }
                 group.add(channelName, entry);
@@ -125,7 +131,15 @@ public final class LiveGroupNormalizer {
         Collections.sort(ordered, new Comparator<GroupBuilder>() {
             @Override
             public int compare(GroupBuilder a, GroupBuilder b) {
-                return Integer.compare(groupOrder(a), groupOrder(b));
+                // 源分组（有 group-title）在前，按源里的出现顺序；
+                // 自动归类的分组排在后面，按标准顺序（央视→卫视→…→其他）
+                if (a.autoGroup != b.autoGroup) {
+                    return a.autoGroup ? 1 : -1;
+                }
+                if (a.autoGroup) {
+                    return Integer.compare(standardIndex(a.name), standardIndex(b.name));
+                }
+                return Integer.compare(a.seq, b.seq);
             }
         });
         List<LiveChannelGroup> result = new ArrayList<>();
@@ -245,13 +259,10 @@ public final class LiveGroupNormalizer {
         return !GROUP_HMT.equals(groupName) && !GROUP_INTERNATIONAL.equals(groupName) && !GROUP_UHD.equals(groupName);
     }
 
-    private static int groupOrder(GroupBuilder group) {
-        int index = STANDARD_GROUPS.indexOf(group.name);
-        if (!group.password.isEmpty() || index < 0) {
-            // 带密码 / 非标准分组排在「其他」之前
-            return STANDARD_GROUPS.size() - 1;
-        }
-        return index == STANDARD_GROUPS.size() - 1 ? STANDARD_GROUPS.size() : index;
+    /** 标准分组的排序下标；非标准分组一律排在「其他」之后 */
+    private static int standardIndex(String name) {
+        int index = STANDARD_GROUPS.indexOf(name);
+        return index < 0 ? STANDARD_GROUPS.size() : index;
     }
 
     // ================= 频道名 =================
@@ -331,11 +342,17 @@ public final class LiveGroupNormalizer {
     private static final class GroupBuilder {
         final String name;
         final String password;
+        /** true = 源里没分组、由频道名自动归类得到的分组 */
+        final boolean autoGroup;
+        /** 在源里首次出现的顺序，用于保持源分组原有排列 */
+        final int seq;
         final LinkedHashMap<String, ChannelBuilder> channels = new LinkedHashMap<>();
 
-        GroupBuilder(String name, String password) {
+        GroupBuilder(String name, String password, boolean autoGroup, int seq) {
             this.name = name;
             this.password = password;
+            this.autoGroup = autoGroup;
+            this.seq = seq;
         }
 
         void add(ChannelName channelName, LiveSourceParser.Entry entry) {
