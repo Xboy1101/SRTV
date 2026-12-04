@@ -31,7 +31,6 @@ public final class UpdateManager {
     public static void checkOnHome(final Activity activity) {
         if (activity == null || activity.isFinishing() || promptedThisSession || autoCheckStarted) return;
         // 首次使用声明还没同意时不检查，避免更新弹窗和声明弹窗叠在一起；同意后由声明回调再触发
-        if (!com.github.tvbox.osc.ui.dialog.DisclaimerDialog.isAccepted()) return;
         String endpoint = activity.getString(R.string.update_check_url);
         if (endpoint == null || endpoint.trim().isEmpty()) return;
         autoCheckStarted = true;

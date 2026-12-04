@@ -43,14 +43,12 @@ public class AboutActivity extends BaseActivity {
         findViewById(R.id.aboutScroll).requestFocus();
 
         View configBtn = findViewById(R.id.aboutConfig);
-        View disclaimerBtn = findViewById(R.id.aboutDisclaimer);
         View updateBtn = findViewById(R.id.aboutUpdate);
         View.OnFocusChangeListener buttonFocus = (v, hasFocus) -> {
             if (hasFocus) Motion.focusButton(v);
             else Motion.unfocus(v);
         };
         configBtn.setOnFocusChangeListener(buttonFocus);
-        disclaimerBtn.setOnFocusChangeListener(buttonFocus);
         updateBtn.setOnFocusChangeListener(buttonFocus);
 
         configBtn.setOnClickListener(v -> {
@@ -58,10 +56,6 @@ public class AboutActivity extends BaseActivity {
             showConfigDialog();
         });
 
-        disclaimerBtn.setOnClickListener(v -> {
-            FastClickCheckUtil.check(v);
-            com.github.tvbox.osc.ui.dialog.DisclaimerDialog.showReadOnly(this);
-        });
 
         updateBtn.setOnClickListener(v -> {
             FastClickCheckUtil.check(v);

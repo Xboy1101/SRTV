@@ -4,37 +4,7 @@
     <string name="hm_hero_source_douban">Douban Hot</string>
     <string name="about_eyebrow">ABOUT</string>
     <string name="hm_about">About</string>
-    <string name="disclaimer_title">Please read before use</string>
-    <string name="disclaimer_agree">Agree and continue</string>
-    <string name="disclaimer_exit">Disagree and exit</string>
-    <string name="disclaimer_close">Close</string>
-    <string name="about_disclaimer">Terms of use</string>
     <string name="about_config">Configuration address</string>
-    <string name="disclaimer_body">1. What this app is
-Star River TV is a free, open-source player (AGPL-3.0) based on TVBox. It only provides playback, search aggregation and configuration management. It does not produce, store, upload or distribute any video or live content, and charges no fees. Anyone selling this app is not affiliated with this project.
-
-2. Content sources
-This app ships with no content sources at all - no on-demand site APIs, no parse endpoints, no live-stream addresses and no remote spider jar. Whatever your configuration address and live address point to is operated independently by third parties. This project does not control, review or endorse it, and makes no guarantee of its legality, accuracy, completeness or availability. Copyright belongs to the original rights holders.
-
-3. Your responsibility
-Follow the laws of your region. Use this app only for personal study and research, not for commercial purposes or for spreading infringing or illegal material. You bear all risks and legal liability arising from accessing, playing or downloading third-party content.
-
-4. Infringement notices
-Rights holders should contact the relevant content provider directly. This project neither bundles nor hosts any configuration address or content source.
-
-5. Third-party ads
-Some third-party content may contain embedded ads (such as captions or watermarks in the video). They are not related to this project; do not trust gambling, investment or dating offers in them. This app itself contains no ad slots.
-
-6. Data and privacy
-This app has no ads, no anonymous analytics and no remote commercial configuration. Nothing about your usage leaves the device. Besides the third-party endpoints your own configuration points to, the home screen requests Douban public endpoints for trending lists and posters, without any account or device identifier. The app does not check for updates over the network. Everything else stays on this device.
-
-7. Disclaimer of liability
-This app is provided as is, without any guarantee of uninterrupted or error-free service or of third-party content availability. To the extent permitted by law, the project and its developers are not liable for any direct or indirect loss arising from using or being unable to use this app or third-party content.
-
-8. Minors
-Users under 18 should use this app with the consent and supervision of a guardian.
-
-Tap Agree and continue to confirm that you have read, understood and accepted all of the above. If you do not agree, tap Disagree and exit. You can read this notice again under About - Terms of use.</string>
     <string name="update_check">Check for updates</string>
     <string name="update_no_channel">This build has no update channel configured. Build from source to get new versions.</string>
     <string name="update_checking">Checking for updates…</string>
