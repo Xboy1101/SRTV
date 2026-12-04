@@ -69,13 +69,16 @@ public class ApiDialog extends BaseDialog {
         ivQRCode = findViewById(R.id.ivQRCode);
         tvAddress = findViewById(R.id.tvAddress);
         inputApi = findViewById(R.id.input);
-        inputApi.setText(Hawk.get(HawkConfig.API_URL, ""));
+        inputApi.setText(com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.API_URL, ""), com.github.tvbox.osc.util.Defaults.CONFIG));
 
         // takagen99: Add Live & EPG Address
         inputLive = findViewById(R.id.input_live);
-        inputLive.setText(Hawk.get(HawkConfig.LIVE_URL, ""));
+        inputLive.setText(com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.LIVE_URL, ""), com.github.tvbox.osc.util.Defaults.LIVE));
         inputEPG = findViewById(R.id.input_epg);
-        inputEPG.setText(Hawk.get(HawkConfig.EPG_URL, ""));
+        inputEPG.setText(com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.EPG_URL, ""), com.github.tvbox.osc.util.Defaults.EPG));
         inputProxy = findViewById(R.id.input_proxy);
         inputProxy.setText(Hawk.get(HawkConfig.PROXY_SERVER, ""));
 

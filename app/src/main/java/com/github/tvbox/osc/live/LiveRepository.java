@@ -160,7 +160,8 @@ public final class LiveRepository {
         if (inline != null) entries.addAll(parseInlineLives(inline));
         String url = configLiveUrl;
         if (url != null) appendEntries(entries, "config", readConfigLive(url), true);
-        String userLive = Hawk.get(HawkConfig.LIVE_URL, "");
+        String userLive = com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.LIVE_URL, ""), com.github.tvbox.osc.util.Defaults.LIVE);
         if (userLive != null && !userLive.trim().isEmpty()) {
             appendEntries(entries, "user", readConfigLive(userLive.trim()), true);
         }

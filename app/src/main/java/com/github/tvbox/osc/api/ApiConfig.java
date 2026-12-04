@@ -143,7 +143,9 @@ public class ApiConfig {
 
     public void loadConfig(boolean useCache, LoadConfigCallback callback, Activity activity) {
         // Embedded Source : Update in Strings.xml if required
-        String apiUrl = Hawk.get(HawkConfig.API_URL, HomeActivity.getRes().getString(R.string.app_source));
+        // 出厂默认数据源：用户没填/清空时生效（app_source 保持空串，避免命中内置空配置）
+        String apiUrl = com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.API_URL, ""), com.github.tvbox.osc.util.Defaults.CONFIG);
         if (apiUrl.isEmpty()) {
             callback.error("-1");
             return;
@@ -521,7 +523,8 @@ public class ApiConfig {
 
         // 直播：内置源固化（见 LiveRepository），不再读写用户自定义的 LIVE_URL / LIVE_HISTORY；
         // 配置 JSON 自带的 lives 作为额外来源合并，下载失败时回退到内置源。
-        String epgURL  = Hawk.get(HawkConfig.EPG_URL, "");
+        String epgURL  = com.github.tvbox.osc.util.Defaults.or(
+                Hawk.get(HawkConfig.EPG_URL, ""), com.github.tvbox.osc.util.Defaults.EPG);
         JsonArray configInlineLives = null;
         String configLiveUrl = null;
         try {
