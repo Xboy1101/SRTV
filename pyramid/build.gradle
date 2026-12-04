@@ -4,7 +4,8 @@ plugins {
 }
 
 android {
-    compileSdk 34
+    namespace "com.undcover.freedom.pyramid"
+    compileSdk 36
 
     defaultConfig {
         minSdkVersion 21

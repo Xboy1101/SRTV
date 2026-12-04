@@ -2,6 +2,38 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## v1.4.0（播放内核跃升：Media3 1.4.1 → 1.11.1，构建链整体升级）
+
+> ⚠️ 本版改动面较大，属于**跳跃式升级**，请重点回归播放功能。
+
+### 内核
+
+- Media3 / ExoPlayer 全系 **1.4.1 → 1.11.1**（当前最新稳定版）。
+- nextlib-media3ext 0.8.2 → **0.8.4**（官方最新，目标 media3 1.5.1，向前兼容 1.11 需真机验证）。
+
+### 构建链（media3 1.11 强制要求）
+
+| 项 | 原 | 现 |
+|---|---|---|
+| compileSdk | 34 | **36**（media3 1.11 要求 minCompileSdk=36） |
+| AGP | 7.4.2 | **8.6.1** |
+| Gradle | 7.5（wrapper） | **8.7**（用本机 8.7 构建） |
+| Kotlin | 1.9.25 | **2.2.10**（nextlib 0.8.4 的 metadata 为 2.1，1.9 编译器读不了） |
+| minSdk | 21 | **23**（media3 1.11 不再支持 API 21/22） |
+
+### 兼容性处理
+
+- `buildConfig = true`（AGP 8 默认关闭，`BuildConfig.VERSION_NAME` 依赖它）。
+- `android.nonTransitiveRClass=false`（项目跨库引用 dkplayer / file-chooser 的 R 资源）。
+- `kotlinOptions.jvmTarget = 1.8`（与 Java 编译目标对齐，避免 kapt 报 JVM target 不一致）。
+- `pyramid` / `quickjs` 模块补 `namespace`、compileSdk 提到 36（AGP 8 强制）。
+- 移除 manifest 里的 `android:extractNativeLibs`。
+
+### 已知风险
+
+- `dkplayer 3.3.7` 是编译在 media3 1.3 时代的，官方已无更新版本；与 1.11.1 属**跨 8 个大版本**运行，存在 `NoSuchMethodError` 风险，需真机验证播放/切线路/缓存。
+- 如果播放异常，回退方案：用 v1.3.1（media3 1.4.1，构建链不变）。
+
 ## v1.3.1（关于页显示播放内核版本）
 
 - 关于页在版本号下方新增一行「播放内核：Media3 x.y.z · nextlib x.y.z」，运行时读取 Media3 真实版本，方便确认内核是否已更新。
