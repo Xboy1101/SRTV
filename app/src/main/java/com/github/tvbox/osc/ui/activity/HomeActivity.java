@@ -168,6 +168,10 @@ public class HomeActivity extends BaseActivity {
             Bundle bundle = intent.getExtras();
             useCacheConfig = bundle.getBoolean("useCache", false);
         }
+        // 当天已经成功拉取过配置 → 本次启动直接用缓存，不再重复请求配置源
+        if (!useCacheConfig && todayStamp().equals(Hawk.get(HawkConfig.CONFIG_FETCH_DAY, ""))) {
+            useCacheConfig = true;
+        }
         initData();
     }
 
@@ -613,6 +617,10 @@ public class HomeActivity extends BaseActivity {
             @Override
             public void success() {
                 dataInitOk = true;
+                // 真正走了网络拉取才记录日期；走缓存时不刷新，避免跨天判断失效
+                if (!useCacheConfig) {
+                    Hawk.put(HawkConfig.CONFIG_FETCH_DAY, todayStamp());
+                }
                 if (ApiConfig.get().getSpider().isEmpty()) {
                     jarInitOk = true;
                 }
@@ -1066,11 +1074,17 @@ public class HomeActivity extends BaseActivity {
      */
     // ---------------------------------------------------------------- 开屏动画
 
+    /** 当天日期戳，用于「配置每天只拉一次」 */
+    private static String todayStamp() {
+        return new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
     /** 每个进程只播一次；从后台回来、重建首页不再播 */
     private static boolean splashPlayed = false;
-    // 第四轮：整体再加长 1/3（1800→2400，兜底 4000→5300）
-    private static final long SPLASH_MIN_MS = 2400;
-    private static final long SPLASH_MAX_MS = 5300;
+    // 缩短开屏等待：最短 0.9 秒、兜底 2.5 秒（原 2.4s / 5.3s）
+    private static final long SPLASH_MIN_MS = 900;
+    private static final long SPLASH_MAX_MS = 2500;
     private View splashOverlay;
     private long splashStartAt = 0;
     private boolean splashContentReady = false;
@@ -1092,10 +1106,10 @@ public class HomeActivity extends BaseActivity {
         mark.setRotation(-360f);
         mark.setScaleX(0.4f);
         mark.setScaleY(0.4f);
-        mark.animate().alpha(1f).rotation(0f).scaleX(1f).scaleY(1f).setDuration(1280)
+        mark.animate().alpha(1f).rotation(0f).scaleX(1f).scaleY(1f).setDuration(560)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
         name.setTranslationY(getResources().getDimension(R.dimen.vs_40));
-        name.animate().alpha(1f).translationY(0f).setStartDelay(880).setDuration(960)
+        name.animate().alpha(1f).translationY(0f).setStartDelay(320).setDuration(460)
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f)).start();
         // 兜底：数据迟迟不来也最多停留 5.3 秒
         splashOverlay.postDelayed(splashDismiss, SPLASH_MAX_MS);
@@ -1113,7 +1127,7 @@ public class HomeActivity extends BaseActivity {
     private void dismissSplash() {
         if (splashOverlay == null || splashOverlay.getVisibility() != View.VISIBLE) return;
         splashOverlay.removeCallbacks(splashDismiss);
-        splashOverlay.animate().alpha(0f).setDuration(440).withEndAction(() -> {
+        splashOverlay.animate().alpha(0f).setDuration(220).withEndAction(() -> {
             splashOverlay.setVisibility(View.GONE);
             // 遥控器设备：开屏结束后把焦点交给今日精选
             if (getCurrentFocus() == null) focusContent();

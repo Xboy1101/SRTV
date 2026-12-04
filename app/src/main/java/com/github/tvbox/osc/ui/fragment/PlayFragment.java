@@ -158,6 +158,12 @@ import xyz.doikki.videoplayer.player.ProgressManager;
  *    初始化完成后自动开始播放；播完最后一集、解析彻底失败时关闭宿主页面，退出时保留磁力缓存。
  */
 public class PlayFragment extends BaseLazyFragment {
+
+    /** 当前正在播放的直链：供播放页「播放器」菜单切到 MPV 内核时复用 */
+    public static volatile String CURRENT_URL = null;
+    /** 当前影片名，仅用于 MPV 页标题 */
+    public static volatile String CURRENT_TITLE = null;
+
     private static final String ARG_STANDALONE = "playFragmentStandalone";
 
     /** 创建独立全屏播放页使用的实例；extras 与原 PlayActivity 的 Intent extras 相同（VodInfo、sourceKey 等） */
@@ -756,6 +762,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void playUrl(String url, HashMap<String, String> headers) {
+        CURRENT_URL = url;
         if (url == null) {
             startPlayUrl(null, headers);
             return;
@@ -1158,6 +1165,9 @@ public class PlayFragment extends BaseLazyFragment {
 
     public void setData(Bundle bundle) {
         mVodInfo = (VodInfo) bundle.getSerializable("VodInfo");
+        if (mVodInfo != null) {
+            CURRENT_TITLE = mVodInfo.name;
+        }
         sourceKey = bundle.getString("sourceKey");
         sourceBean = ApiConfig.get().getSource(sourceKey);
         siteCandidates.clear();
