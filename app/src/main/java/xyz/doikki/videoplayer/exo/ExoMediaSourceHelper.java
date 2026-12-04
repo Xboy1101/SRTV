@@ -112,6 +112,10 @@ public final class ExoMediaSourceHelper {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
         int contentType = inferContentType(uri);
+        if (forceProgressiveOnce) {
+            forceProgressiveOnce = false;
+            contentType = C.TYPE_OTHER;
+        }
         HttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
         DataSource.Factory factory = isCache
                 ? getCacheDataSourceFactory(httpFactory)
@@ -137,14 +141,31 @@ public final class ExoMediaSourceHelper {
 
     @SuppressLint("UnsafeOptInUsageError")
     private int inferContentType(String fileName) {
-        fileName = fileName.toLowerCase();
-        if (fileName.contains(".mpd") || fileName.contains("type=mpd")) {
+        String name = fileName.toLowerCase(java.util.Locale.ROOT);
+        if (name.contains(".mpd") || name.contains("type=mpd")) {
             return C.TYPE_DASH;
-        } else if (fileName.contains("m3u8")) {
+        }
+        if (name.contains("m3u8") || name.contains(".m3u")) {
             return C.TYPE_HLS;
-        } else {
+        }
+        // 明确的渐进式文件扩展名
+        if (name.matches(".*\\.(mp4|flv|mkv|mov|avi|webm|ts|mp3|aac|m4a|wma)(\\?.*)?$")) {
             return C.TYPE_OTHER;
         }
+        // 没有扩展名的 http(s) 直链：直播接口常返回 http://host/123456 这种地址，
+        // 内容其实是 HLS 清单（302 跳转到 m3u8）。按渐进式解析会直接失败，这里按 HLS 处理，
+        // 若真的不是 HLS，onPlayerError 会用 setForceProgressiveOnce 回退一次。
+        if (name.startsWith("http://") || name.startsWith("https://")) {
+            return C.TYPE_HLS;
+        }
+        return C.TYPE_OTHER;
+    }
+
+    /** 下一次 getMediaSource 强制按渐进式解析（用于无扩展名地址的失败回退） */
+    private volatile boolean forceProgressiveOnce = false;
+
+    public void setForceProgressiveOnce(boolean force) {
+        this.forceProgressiveOnce = force;
     }
 
     @SuppressLint("UnsafeOptInUsageError")

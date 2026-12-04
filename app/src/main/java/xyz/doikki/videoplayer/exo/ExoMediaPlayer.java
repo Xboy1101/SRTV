@@ -391,6 +391,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if ("".equals(proxyServer)) {
             if (retriedTimes == 0) {
                 retriedTimes = 1;
+                // 容器/内容类型识别错误（典型：无扩展名地址被当成 HLS）时，重试改成渐进式解析
+                if (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                        || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE) {
+                    mMediaSourceHelper.setForceProgressiveOnce(true);
+                }
                 setDataSource(path, headers);
                 prepareAsync();
                 start();
