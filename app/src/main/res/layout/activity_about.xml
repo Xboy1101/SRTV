@@ -93,6 +93,23 @@
             android:textColor="@color/st_button_primary_text"
             android:textSize="@dimen/st_text_body" />
 
+        <!-- 播放内核：ExoPlayer / MPV 二选一 -->
+        <TextView
+            android:id="@+id/aboutCore"
+            android:layout_width="wrap_content"
+            android:layout_height="@dimen/st_pill_height"
+            android:layout_marginTop="@dimen/vs_10"
+            android:background="@drawable/st_button_pill"
+            android:focusable="true"
+            android:gravity="center"
+            android:minWidth="@dimen/vs_240"
+            android:nextFocusRight="@id/aboutScroll"
+            android:paddingLeft="@dimen/st_button_padding_h"
+            android:paddingRight="@dimen/st_button_padding_h"
+            android:singleLine="true"
+            android:textColor="@color/st_button_text"
+            android:textSize="@dimen/st_text_body" />
+
 
         <!-- 手动检查更新：读取 GitHub Releases 上的 update.json -->
         <TextView

@@ -44,6 +44,8 @@ public class HawkConfig {
     public static final String EXO_RENDERER = "exo_renderer";
     public static final String EXO_RENDERER_MODE = "exo_renderer_mode";
     public static final String VOD_PLAYER_PREFERRED = "vod_player_preferred";
+    /** 播放内核：exo（默认）/ mpv（兜底） */
+    public static final String PLAYER_CORE = "player_core";
 
 
     // Other Settings

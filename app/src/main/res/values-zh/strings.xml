@@ -26,6 +26,7 @@
 
 开源说明：本项目基于 CatVodTVOfficial/TVBoxOSC 与 takagen99/Box，经 Summer TV 分支衍生，以 AGPL-3.0 发布。获得本安装包的接收者有权获取对应的完整源码。详见 LICENSE 与 NOTICE.md。</string>
     <string name="vod_wrong_source">播错了</string>
+    <string name="about_core">播放内核：%1$s</string>
     <string name="about_player">播放内核：%1$s</string>
     <string name="about_version">版本：v%1$s</string>
 

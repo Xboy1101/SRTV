@@ -650,6 +650,14 @@ public class DetailActivity extends BaseActivity {
      * 用 MPV 内核播放当前选集。
      * 入口是详情页「播放」按钮的长按：ExoPlayer 播不了的片源可以走这条兜底路径。
      */
+    /** 关于页「播放内核」是否选择了 MPV（低版本系统自动回退 ExoPlayer） */
+    private boolean isMpvCore() {
+        if (Build.VERSION.SDK_INT < 26) return false;
+        String core = com.orhanobut.hawk.Hawk.get(
+                com.github.tvbox.osc.util.HawkConfig.PLAYER_CORE, "exo");
+        return "mpv".equals(core);
+    }
+
     private void playWithMpv() {
         if (Build.VERSION.SDK_INT < 26) {
             Toast.makeText(this, "MPV 内核需要 Android 8.0 及以上", Toast.LENGTH_SHORT).show();
@@ -692,6 +700,11 @@ public class DetailActivity extends BaseActivity {
     }
 
     private void jumpToPlay() {
+        // 关于页把播放内核切到 MPV 时，直接走 MPV 兜底页（预览模式仍走 ExoPlayer）
+        if (!showPreview && isMpvCore()) {
+            playWithMpv();
+            return;
+        }
         // 线路（seriesFlags）可能有多条，playFlag 也可能来自历史记录里已失效的线路：
         // 这里做一次兜底，避免 seriesMap.get(null) 空指针、或拿到空列表导致「点了没反应」
         if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) return;
