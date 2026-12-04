@@ -28,7 +28,6 @@ Local data such as configuration, playback preferences, history, favourites, cac
 
 Open source: based on CatVodTVOfficial/TVBoxOSC and takagen99/Box, via the Summer TV fork, licensed under AGPL-3.0. Recipients of this build are entitled to the corresponding complete source code. See LICENSE and NOTICE.md.</string>
     <string name="vod_wrong_source">Wrong Src</string>
-    <string name="about_core">Player core: %1$s</string>
     <string name="about_player">Player core: %1$s</string>
     <string name="about_version">Version: v%1$s</string>
 

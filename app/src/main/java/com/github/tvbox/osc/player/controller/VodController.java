@@ -737,13 +737,6 @@ public class VodController extends BaseController {
                     if (KodiExist) {
                         players.add(12);
                     }
-                    // MPV 兜底内核：仅 Android 8.0+ 且当前有直链时提供
-                    final String mpvUrl = com.github.tvbox.osc.ui.fragment.PlayFragment.CURRENT_URL;
-                    boolean mpvAvailable = android.os.Build.VERSION.SDK_INT >= 26
-                            && mpvUrl != null && !mpvUrl.trim().isEmpty();
-                    if (mpvAvailable) {
-                        players.add(99);
-                    }
                     int defaultPos = Math.max(0, players.indexOf(currentPlayer));
                     SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
                     dialog.setTip(HomeActivity.getRes().getString(R.string.dia_player));
@@ -753,19 +746,6 @@ public class VodController extends BaseController {
                             try {
                                 dialog.cancel();
                                 int thisPlayType = players.get(pos);
-                                if (thisPlayType == 99) {
-                                    // 切到 MPV 内核：记住选择并把当前直链交给 MPV 页
-                                    Hawk.put(HawkConfig.PLAYER_CORE, "mpv");
-                                    android.content.Intent intent = new android.content.Intent(
-                                            mActivity, com.github.tvbox.osc.ui.activity.MpvPlayActivity.class);
-                                    intent.putExtra(com.github.tvbox.osc.ui.activity.MpvPlayActivity.EXTRA_URL, mpvUrl);
-                                    intent.putExtra(com.github.tvbox.osc.ui.activity.MpvPlayActivity.EXTRA_TITLE,
-                                            com.github.tvbox.osc.ui.fragment.PlayFragment.CURRENT_TITLE);
-                                    mActivity.startActivity(intent);
-                                    return;
-                                }
-                                // 选回内置播放器时同步把内核切回 ExoPlayer
-                                Hawk.put(HawkConfig.PLAYER_CORE, "exo");
                                 mPlayerConfig.put("pl", thisPlayType);
                                 // 切换内置播放器后同步记住为本机默认，老设备无需每片重切
                                 if (PlaybackCompatProfile.isBuiltInPlayer(thisPlayType)) {
@@ -781,9 +761,6 @@ public class VodController extends BaseController {
 
                         @Override
                         public String getDisplay(Integer val) {
-                            if (val != null && val == 99) {
-                                return "MPV 内核";
-                            }
                             return PlayerHelper.getPlayerName(val);
                         }
                     }, new DiffUtil.ItemCallback<Integer>() {

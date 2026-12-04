@@ -39,32 +39,24 @@ public class AboutActivity extends BaseActivity {
         // 版本号从 BuildConfig 取，避免每次发版手改 strings.xml 造成版本漂移
         TextView version = findViewById(R.id.aboutVersion);
         version.setText(getString(R.string.about_version, BuildConfig.VERSION_NAME));
-        // 播放内核版本：Media3 的版本号运行时读取，nextlib 没有公开常量，随依赖版本手动同步
+        // 播放内核版本：Media3 的版本号运行时读取，避免写死后与实际依赖不一致
         TextView player = findViewById(R.id.aboutPlayer);
         player.setText(getString(R.string.about_player,
-                "Media3 " + androidx.media3.common.MediaLibraryInfo.VERSION + " · MPV " + LIBMPV_VERSION));
+                "Media3 " + androidx.media3.common.MediaLibraryInfo.VERSION));
         findViewById(R.id.aboutScroll).requestFocus();
 
         View configBtn = findViewById(R.id.aboutConfig);
-        View coreBtn = findViewById(R.id.aboutCore);
         View updateBtn = findViewById(R.id.aboutUpdate);
         View.OnFocusChangeListener buttonFocus = (v, hasFocus) -> {
             if (hasFocus) Motion.focusButton(v);
             else Motion.unfocus(v);
         };
         configBtn.setOnFocusChangeListener(buttonFocus);
-        coreBtn.setOnFocusChangeListener(buttonFocus);
         updateBtn.setOnFocusChangeListener(buttonFocus);
-        updateCoreLabel((TextView) coreBtn);
 
         configBtn.setOnClickListener(v -> {
             FastClickCheckUtil.check(v);
             showConfigDialog();
-        });
-
-        coreBtn.setOnClickListener(v -> {
-            FastClickCheckUtil.check(v);
-            showCoreDialog((TextView) coreBtn);
         });
 
 
@@ -85,45 +77,5 @@ public class AboutActivity extends BaseActivity {
         // ApiDialog 已在回调前把所有字段落库，这里只需重启生效
         dialog.setOnListener(api -> DefaultConfig.restartApp());
         dialog.show();
-    }
-
-    /** 与 app/build.gradle 里的 libmpv 版本保持一致 */
-    private static final String LIBMPV_VERSION = "0.5.1";
-
-    private static final String CORE_EXO = "exo";
-    private static final String CORE_MPV = "mpv";
-
-    /** 当前选择的播放内核（默认 ExoPlayer） */
-    private static String currentCore() {
-        String core = Hawk.get(HawkConfig.PLAYER_CORE, CORE_EXO);
-        return CORE_MPV.equals(core) ? CORE_MPV : CORE_EXO;
-    }
-
-    private void updateCoreLabel(TextView view) {
-        view.setText(getString(R.string.about_core,
-                CORE_MPV.equals(currentCore()) ? "MPV" : "ExoPlayer"));
-    }
-
-    /** 播放内核选择：ExoPlayer（默认，功能完整）/ MPV（兜底，兼容性优先） */
-    private void showCoreDialog(TextView label) {
-        final String[] items = {
-                "ExoPlayer（默认，支持优选/去广告/首片共享）",
-                "MPV（兜底，特殊编码与异常流兼容性更好）"
-        };
-        int checked = CORE_MPV.equals(currentCore()) ? 1 : 0;
-        final int[] picked = {checked};
-        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle("播放内核")
-                .setSingleChoiceItems(items, checked, (d, which) -> picked[0] = which)
-                .setPositiveButton("保存", (d, w) -> {
-                    Hawk.put(HawkConfig.PLAYER_CORE, picked[0] == 1 ? CORE_MPV : CORE_EXO);
-                    updateCoreLabel(label);
-                    if (picked[0] == 1 && Build.VERSION.SDK_INT < 26) {
-                        Toast.makeText(this, "MPV 需要 Android 8.0 及以上，当前设备会自动回退 ExoPlayer",
-                                Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
     }
 }

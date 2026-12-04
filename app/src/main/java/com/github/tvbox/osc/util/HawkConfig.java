@@ -44,8 +44,6 @@ public class HawkConfig {
     public static final String EXO_RENDERER = "exo_renderer";
     public static final String EXO_RENDERER_MODE = "exo_renderer_mode";
     public static final String VOD_PLAYER_PREFERRED = "vod_player_preferred";
-    /** 播放内核：exo（默认）/ mpv（兜底） */
-    public static final String PLAYER_CORE = "player_core";
     /** 上次成功拉取配置源的日期（yyyyMMdd），用于「当天只拉一次」 */
     public static final String CONFIG_FETCH_DAY = "config_fetch_day";
 

@@ -2,10 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- libmpv 声明 minSdk 26；本项目 minSdk 23。MPV 只作为兜底内核，
-         入口在代码里用 Build.VERSION.SDK_INT >= 26 守住，低版本设备不会走到 -->
-    <uses-sdk tools:overrideLibrary="dev.jdtech.mpv" />
-
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -70,11 +66,6 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".ui.activity.MpvPlayActivity"
-            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
-            android:screenOrientation="sensorLandscape"
-            android:theme="@style/AppTheme.NoActionBar" />
         <activity
             android:name=".ui.activity.PlayActivity"
             android:screenOrientation="sensorLandscape"
