@@ -1856,9 +1856,10 @@ public class LivePlayActivity extends BaseActivity {
                 getString(R.string.live_scale_default), getString(R.string.live_scale_16_9),
                 getString(R.string.live_scale_4_3), getString(R.string.live_scale_fill),
                 getString(R.string.live_scale_original), getString(R.string.live_scale_crop)));
-        // 下标与 LivePlayerManager.DECODER_INDEX_* 一致；IJK 未打包，不再提供
+        // 下标与 LivePlayerManager.DECODER_INDEX_* 一致
         ArrayList<String> playerDecoderItems = new ArrayList<>(Arrays.asList(
-                getString(R.string.live_decoder_system), getString(R.string.live_decoder_exo)));
+                getString(R.string.live_decoder_system), getString(R.string.live_decoder_exo),
+                getString(R.string.live_decoder_ijk)));
         ArrayList<String> timeoutItems = new ArrayList<>();
         for (int seconds : LiveChannelSwitcher.TIMEOUT_SECONDS) {
             timeoutItems.add(seconds == 0 ? getString(R.string.live_timeout_off) : getString(R.string.live_timeout_seconds, seconds));

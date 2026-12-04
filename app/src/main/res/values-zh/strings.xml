@@ -293,6 +293,7 @@
     <string name="live_scale_crop">裁剪</string>
     <string name="live_decoder_system">系统</string>
     <string name="live_decoder_exo">Exo</string>
+    <string name="live_decoder_ijk">IJK</string>
     <string name="live_timeout_off">关</string>
     <string name="live_timeout_seconds">%d 秒</string>
     <string name="live_pref_show_time">显示时间</string>

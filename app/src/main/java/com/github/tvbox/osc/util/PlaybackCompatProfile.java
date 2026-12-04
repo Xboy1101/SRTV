@@ -18,6 +18,9 @@ import java.util.Set;
 public final class PlaybackCompatProfile {
 
     /** 系统原生 AndroidMediaPlayer */
+    /** IJK（FFmpeg 软解，兜底内核） */
+    public static final int PLAYER_IJK = 1;
+
     public static final int PLAYER_SYSTEM = 0;
     /** Media3 ExoPlayer（硬解优先，硬解失败自动回退系统/FFmpeg 软解） */
     public static final int PLAYER_EXO_HW = 2;
@@ -62,9 +65,10 @@ public final class PlaybackCompatProfile {
         return normalizePlayerType(playerType) + ":" + normalizeRenderType(renderType);
     }
 
-    /** 将历史失效值（IJK=1、阿里=3）和未知值收敛为当前实际可用内核（外部播放器 10/11/12 保留） */
+    /** 将历史失效值（阿里=3）和未知值收敛为当前实际可用内核（IJK=1 与外部播放器 10/11/12 保留） */
     public static int normalizePlayerType(int playerType) {
         if (playerType >= 10 && playerType <= 12) return playerType;
+        if (playerType == PLAYER_IJK) return PLAYER_IJK;
         if (playerType == PLAYER_SYSTEM || playerType == PLAYER_EXO_HW || playerType == PLAYER_EXO_SW) {
             return playerType;
         }

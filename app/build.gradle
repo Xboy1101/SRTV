@@ -6,8 +6,8 @@ def static buildTime() {
     return new Date().format("yyyyMMdd_HHmm", TimeZone.getTimeZone("GMT+08:00"))
 }
 
-def appVersionCode = 20
-def appVersionName = "2.0.2"
+def appVersionCode = 21
+def appVersionName = "2.1.0"
 def releaseStoreFilePath = (findProperty("YIWANTV_RELEASE_STORE_FILE") ?: System.getenv("YIWANTV_RELEASE_STORE_FILE")) as String
 def releaseStorePassword = (findProperty("YIWANTV_RELEASE_STORE_PASSWORD") ?: System.getenv("YIWANTV_RELEASE_STORE_PASSWORD")) as String
 def releaseKeyAlias = (findProperty("YIWANTV_RELEASE_KEY_ALIAS") ?: System.getenv("YIWANTV_RELEASE_KEY_ALIAS")) as String
@@ -47,8 +47,10 @@ android {
         // 与 QuickJS 爬虫引擎的调用路径仍留在代码和设置里，选中即 UnsatisfiedLinkError。
         // 现按用途分别处理（阿里云播放器依赖已整体移除）：
         //   保留 QuickJS（约 1.2MB）—— .js 爬虫源依赖它，否则用户自填的 js 源静默失效
-        //   排除 IJK / P2P / 迅雷（合计约 24MB）—— 对应播放器选项已从设置页移除
-        exclude 'lib/**/libijk*.so'
+        //   IJK 原生库（libijkffmpeg/libijkplayer/libijksdl，约 27.7MB）：v2.1.0 起恢复打包，
+        //   作为 ExoPlayer 播不了时的兜底内核（H.265 / 异常 TS 流等）
+        //   排除 P2P / 迅雷 —— 对应功能未使用
+
         exclude 'lib/**/libp2p.so'
         exclude 'lib/**/libxl_*.so'
     }

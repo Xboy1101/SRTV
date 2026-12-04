@@ -726,6 +726,7 @@ public class VodController extends BaseController {
                     int currentPlayer = PlayerHelper.availablePlayerType(mPlayerConfig.optInt("pl", PlaybackCompatProfile.PLAYER_EXO_HW));
                     ArrayList<Integer> players = new ArrayList<>();
                     players.add(PlaybackCompatProfile.PLAYER_EXO_HW); // Exo 硬解优先
+                    players.add(PlaybackCompatProfile.PLAYER_IJK);    // IJK（FFmpeg 软解兜底）
                     players.add(PlaybackCompatProfile.PLAYER_EXO_SW); // Exo 兼容软解
                     players.add(PlaybackCompatProfile.PLAYER_SYSTEM); // 系统播放器
                     if (mxPlayerExist) {

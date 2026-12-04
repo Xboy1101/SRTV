@@ -339,6 +339,7 @@ This build ships with no on-demand sites, parse endpoints or live sources. Enter
     <string name="live_scale_crop">Crop</string>
     <string name="live_decoder_system">System</string>
     <string name="live_decoder_exo">Exo</string>
+    <string name="live_decoder_ijk">IJK</string>
     <string name="live_timeout_off">Off</string>
     <string name="live_timeout_seconds">%ds</string>
     <string name="live_pref_show_time">Show time</string>

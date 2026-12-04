@@ -27,12 +27,14 @@ import xyz.doikki.videoplayer.player.VideoView;
  * 旧数据由 {@code LiveMigration.migrateChannelScales} 在频道列表加载后逐个迁移。
  */
 public class LivePlayerManager {
-    /** 直播解码器取值（与 PlayerHelper 一致）：0 系统，2 Exo。IJK 未打包，不再提供 */
+    /** 直播解码器取值（与 PlayerHelper 一致）：0 系统，1 IJK，2 Exo */
     public static final int PLAYER_SYSTEM = 0;
+    public static final int PLAYER_IJK = 1;
     public static final int PLAYER_EXO = 2;
     /** 设置菜单中的解码下标 */
     public static final int DECODER_INDEX_SYSTEM = 0;
     public static final int DECODER_INDEX_EXO = 1;
+    public static final int DECODER_INDEX_IJK = 2;
 
     public static final String SCALE_MAP_KEY = "live_channel_scale_map";
     private static final Type SCALE_MAP_TYPE = new TypeToken<HashMap<String, Integer>>() {}.getType();
@@ -41,9 +43,10 @@ public class LivePlayerManager {
     private final JSONObject defaultPlayerConfig = new JSONObject();
     private JSONObject currentPlayerConfig;
 
-    /** 把存储值规整为可用的解码器：IJK(1)/阿里(3) 映射为 Exo，其余未知值回到系统 */
+    /** 把存储值规整为可用的解码器：IJK(1) 保留，阿里(3) 映射为 Exo，其余未知值回到系统 */
     public static int sanitizePlayerType(int playerType) {
-        if (playerType == 1 || playerType == 3 || playerType == PLAYER_EXO) return PLAYER_EXO;
+        if (playerType == PLAYER_IJK) return PLAYER_IJK;
+        if (playerType == 3 || playerType == PLAYER_EXO) return PLAYER_EXO;
         return PLAYER_SYSTEM;
     }
 
@@ -93,7 +96,9 @@ public class LivePlayerManager {
     /** @return 设置菜单中的解码下标 */
     public int getLivePlayerType() {
         try {
-            return currentPlayerConfig.getInt("pl") == PLAYER_EXO ? DECODER_INDEX_EXO : DECODER_INDEX_SYSTEM;
+            int pl = currentPlayerConfig.getInt("pl");
+            if (pl == PLAYER_IJK) return DECODER_INDEX_IJK;
+            return pl == PLAYER_EXO ? DECODER_INDEX_EXO : DECODER_INDEX_SYSTEM;
         } catch (Throwable e) {
             return DECODER_INDEX_SYSTEM;
         }
@@ -109,7 +114,8 @@ public class LivePlayerManager {
 
     /** @param decoderIndex 设置菜单中的解码下标 */
     public void changeLivePlayerType(VideoView videoView, int decoderIndex) {
-        int playerType = decoderIndex == DECODER_INDEX_EXO ? PLAYER_EXO : PLAYER_SYSTEM;
+        int playerType = decoderIndex == DECODER_INDEX_EXO ? PLAYER_EXO
+                : (decoderIndex == DECODER_INDEX_IJK ? PLAYER_IJK : PLAYER_SYSTEM);
         Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, playerType);
         try {
             defaultPlayerConfig.put("pl", playerType);
