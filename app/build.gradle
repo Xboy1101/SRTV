@@ -70,7 +70,9 @@ android {
 
     buildTypes {
         release {
-            minifyEnabled true
+            // 暂不混淆：本工程大量使用 Gson 反射、JS 桥接与动态类加载，
+            // 未经真机验证的混淆包风险高，正式版优先保证与 debug 行为一致
+            minifyEnabled false
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.releaseKey
             }

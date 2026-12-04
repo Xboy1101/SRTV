@@ -109,3 +109,6 @@ output-metadata.json
 
 # 发布产物（APK 与源码包）不入库：源码包由 git archive 从本仓库生成
 /release/
+
+# 发布签名（绝不入库）
+/keystore/
