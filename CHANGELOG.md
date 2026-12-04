@@ -2,6 +2,20 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## v1.5.0（新增 MPV 兜底播放内核）
+
+### 新增
+
+- 引入 **libmpv 0.5.1**（`dev.jdtech.mpv:libmpv`）作为**备用播放内核**，不替换默认的 ExoPlayer。
+- 新增 `MpvPlayActivity`：SurfaceView + libmpv，遥控器支持「确认=暂停/继续、左右=±10 秒、返回=退出」。
+- 入口：**详情页长按「播放」按钮** → 确认弹窗 → 用 MPV 播放当前选集。
+
+### 取舍说明
+
+- libmpv 声明 **minSdk 26**（Android 8.0）。manifest 用 `tools:overrideLibrary` 放行，代码里用 `Build.VERSION.SDK_INT >= 26` 守住入口；Android 6/7 设备仍可安装，只是没有 MPV 入口。
+- **移除 nextlib-media3ext**：它的 `libavcodec.so` 与 libmpv 的同名库冲突，无法共存。影响是 ExoPlayer 的「FFmpeg 软解」渲染器（设置里的软解选项）退化为 media3 默认渲染器 + 解码器回退；需要软解的片源改用 MPV 内核。
+- APK 体积 29.7MB → **45.3MB**（arm64 + armv7 两套 mpv/ffmpeg 原生库）。
+
 ## v1.4.1（移除使用声明）
 
 - 删除首次启动的「使用声明」弹窗（`DisclaimerDialog` 类、布局、文案一并移除），启动不再被拦截。

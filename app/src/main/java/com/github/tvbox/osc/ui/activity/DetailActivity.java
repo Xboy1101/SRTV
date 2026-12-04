@@ -319,6 +319,11 @@ public class DetailActivity extends BaseActivity {
         for (View button : new View[]{tvPlay, tvQuickSearch, tvSort, tvPush, tvDesc, tvCollect}) {
             button.setOnFocusChangeListener(buttonFocus);
         }
+        // 长按「播放」= 用 MPV 兜底内核播当前选集（ExoPlayer 播不了时的备用方案）
+        tvPlay.setOnLongClickListener(v -> {
+            playWithMpv();
+            return true;
+        });
         mEmptyPlayList = findViewById(R.id.mEmptyPlaylist);
         mGridView = findViewById(R.id.mGridView);
         mGridView.setHasFixedSize(false);
@@ -639,6 +644,51 @@ public class DetailActivity extends BaseActivity {
                 Toast.makeText(DetailActivity.this, "已复制" + cpContent, Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    /**
+     * 用 MPV 内核播放当前选集。
+     * 入口是详情页「播放」按钮的长按：ExoPlayer 播不了的片源可以走这条兜底路径。
+     */
+    private void playWithMpv() {
+        if (Build.VERSION.SDK_INT < 26) {
+            Toast.makeText(this, "MPV 内核需要 Android 8.0 及以上", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (vodInfo == null || vodInfo.seriesMap == null || vodInfo.seriesMap.isEmpty()) {
+            Toast.makeText(this, "还没有可播放的选集", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        java.util.List<VodInfo.VodSeries> list = vodInfo.seriesMap.get(vodInfo.playFlag);
+        if (list == null || list.isEmpty()) {
+            for (String flag : vodInfo.seriesMap.keySet()) {
+                java.util.List<VodInfo.VodSeries> candidate = vodInfo.seriesMap.get(flag);
+                if (candidate != null && !candidate.isEmpty()) {
+                    vodInfo.playFlag = flag;
+                    list = candidate;
+                    break;
+                }
+            }
+        }
+        if (list == null || list.isEmpty()) {
+            Toast.makeText(this, "还没有可播放的选集", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int index = Math.min(Math.max(vodInfo.getplayIndex(), 0), list.size() - 1);
+        final VodInfo.VodSeries series = list.get(index);
+        final String vodName = mVideo != null && !TextUtils.isEmpty(mVideo.name) ? mVideo.name : "";
+        new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("用 MPV 内核播放")
+                .setMessage("当前选集：" + series.name + "\n\nMPV 是备用内核，适合 ExoPlayer 播不了的片源（特殊编码、异常 TS 流等）。")
+                .setPositiveButton("用 MPV 播放", (d, w) -> {
+                    Intent intent = new Intent(this, MpvPlayActivity.class);
+                    intent.putExtra(MpvPlayActivity.EXTRA_URL, series.url);
+                    intent.putExtra(MpvPlayActivity.EXTRA_TITLE,
+                            vodName.isEmpty() ? series.name : vodName + " · " + series.name);
+                    startActivity(intent);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void jumpToPlay() {

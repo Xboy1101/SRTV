@@ -6,8 +6,8 @@ def static buildTime() {
     return new Date().format("yyyyMMdd_HHmm", TimeZone.getTimeZone("GMT+08:00"))
 }
 
-def appVersionCode = 10
-def appVersionName = "1.4.1"
+def appVersionCode = 11
+def appVersionName = "1.5.0"
 def releaseStoreFilePath = (findProperty("YIWANTV_RELEASE_STORE_FILE") ?: System.getenv("YIWANTV_RELEASE_STORE_FILE")) as String
 def releaseStorePassword = (findProperty("YIWANTV_RELEASE_STORE_PASSWORD") ?: System.getenv("YIWANTV_RELEASE_STORE_PASSWORD")) as String
 def releaseKeyAlias = (findProperty("YIWANTV_RELEASE_KEY_ALIAS") ?: System.getenv("YIWANTV_RELEASE_KEY_ALIAS")) as String
@@ -240,7 +240,8 @@ dependencies {
     implementation "androidx.media3:media3-exoplayer-rtsp:1.11.1"
     implementation "androidx.media3:media3-datasource-rtmp:1.11.1"
     implementation 'androidx.media3:media3-common:1.11.1'
-    implementation "com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.4"
+    // libmpv：兜底播放内核（ExoPlayer 播不了的片源手动切换过去）
+    implementation 'dev.jdtech.mpv:libmpv:0.5.1'
 
     // 阿里云播放器已移除：native 库未打包、设置项已删，编译依赖一并去除（xyz.doikki.videoplayer.aliplayer 同步删除）
     implementation 'xyz.doikki.android.dkplayer:dkplayer-ui:3.3.7'

@@ -12,7 +12,6 @@ import com.orhanobut.hawk.Hawk;
 
 import java.util.List;
 
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 
 public class HawkUtils {
 
@@ -130,7 +129,9 @@ public class HawkUtils {
         int renderer = getExoRenderer();
         switch (renderer) {
             case 1:
-                return new NextRenderersFactory(context);
+                // 原为 nextlib 的 FFmpeg 软解渲染器；因与 MPV 内核的 libavcodec.so 冲突已移除，
+                // 这里退回 media3 默认渲染器并开启解码器回退（软解需求请用 MPV 内核播放）
+                return new DefaultRenderersFactory(context).setEnableDecoderFallback(true);
             case 0:
             default:
                 return new DefaultRenderersFactory(context);
