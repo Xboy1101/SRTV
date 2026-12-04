@@ -36,6 +36,10 @@ public class AboutActivity extends BaseActivity {
         // 版本号从 BuildConfig 取，避免每次发版手改 strings.xml 造成版本漂移
         TextView version = findViewById(R.id.aboutVersion);
         version.setText(getString(R.string.about_version, BuildConfig.VERSION_NAME));
+        // 播放内核版本：Media3 的版本号运行时读取，nextlib 没有公开常量，随依赖版本手动同步
+        TextView player = findViewById(R.id.aboutPlayer);
+        player.setText(getString(R.string.about_player,
+                "Media3 " + androidx.media3.common.MediaLibraryInfo.VERSION + " · nextlib " + NEXTLIB_VERSION));
         findViewById(R.id.aboutScroll).requestFocus();
 
         View configBtn = findViewById(R.id.aboutConfig);
@@ -77,4 +81,7 @@ public class AboutActivity extends BaseActivity {
         dialog.setOnListener(api -> DefaultConfig.restartApp());
         dialog.show();
     }
+
+    /** 与 app/build.gradle 里的 nextlib-media3ext 版本保持一致 */
+    private static final String NEXTLIB_VERSION = "0.8.2";
 }
