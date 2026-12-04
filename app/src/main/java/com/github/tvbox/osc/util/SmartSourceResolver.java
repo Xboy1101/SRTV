@@ -52,8 +52,9 @@ public final class SmartSourceResolver {
 
     // 优选窗口：站点搜索单次连接超时 2.8s、读取超时 3.8s（见 SourceFetcher），
     // 原来 5.5s 的总超时经常在搜索结果回来之前就到期，导致明明有可播源却降级到搜索页。
-    private static final long TOTAL_TIMEOUT_MS = 12000L;
-    private static final long PARTIAL_MATCH_ACCEPT_MS = 6000L;
+    // 12s 太长，用户体感是“转半天”：多数源要么很快命中，要么根本没有直链，6s 足够
+    private static final long TOTAL_TIMEOUT_MS = 6000L;
+    private static final long PARTIAL_MATCH_ACCEPT_MS = 3000L;
     private static final long SD_FALLBACK_WINDOW_MS = 1500L;
     private static final int SEARCH_THREADS = 12;
     private static final int PROBE_THREADS = 4;
