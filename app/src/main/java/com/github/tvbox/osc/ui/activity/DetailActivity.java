@@ -826,16 +826,40 @@ public class DetailActivity extends BaseActivity {
         return info.replaceAll("\\<.*?\\>", "").replaceAll("\\s", "");
     }
 
+    /** 当前详情页对应的站点名，取不到就返回「未知站点」 */
+    private String siteName() {
+        try {
+            com.github.tvbox.osc.bean.SourceBean sb =
+                    com.github.tvbox.osc.api.ApiConfig.get().getSource(sourceKey);
+            if (sb != null && !TextUtils.isEmpty(sb.getName())) {
+                return sb.getName();
+            }
+        } catch (Throwable ignored) {
+        }
+        return "未知站点";
+    }
+
     private void initViewModel() {
         sourceViewModel = new ViewModelProvider(this).get(SourceViewModel.class);
         sourceViewModel.detailResult.observe(this, new Observer<AbsXml>() {
             @Override
             public void onChanged(AbsXml absXml) {
+                try {
                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                     showSuccess();
                     if (!TextUtils.isEmpty(absXml.msg) && !absXml.msg.equals("数据列表")) {
+                        // 站点自己返回了错误信息（如“资源无效”）：明确告诉用户是站点侧的问题
                         Toast.makeText(DetailActivity.this, absXml.msg, Toast.LENGTH_SHORT).show();
                         showEmpty();
+                        try {
+                            new com.google.android.material.dialog.MaterialAlertDialogBuilder(DetailActivity.this)
+                                    .setTitle("站点没有有效数据")
+                                    .setMessage("站点「" + siteName() + "」返回："
+                                            + absXml.msg + "\n\n这是该站点自身的数据问题，换一个站点或线路再试。")
+                                    .setPositiveButton("知道了", null)
+                                    .show();
+                        } catch (Throwable ignored) {
+                        }
                         return;
                     }
                     mVideo = absXml.movie.videoList.get(0);
@@ -945,6 +969,14 @@ public class DetailActivity extends BaseActivity {
                     showEmpty();
                     llPlayerFragmentContainer.setVisibility(View.GONE);
                     llPlayerFragmentContainerBlock.setVisibility(View.GONE);
+                }
+                } catch (Throwable th) {
+                    // 站点数据异常（缺字段、分隔符错乱等）时不再闪退，退回空状态
+                    com.github.tvbox.osc.util.LOG.e("detail parse failed: " + th.getMessage());
+                    try {
+                        showEmpty();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         });
