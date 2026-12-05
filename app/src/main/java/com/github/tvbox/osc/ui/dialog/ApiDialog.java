@@ -131,6 +131,10 @@ public class ApiDialog extends BaseDialog {
                     Hawk.put(HawkConfig.API_URL, newApi);
                 }
 
+                // 保存后立刻清空配置/直播缓存：保证这次改完就是按新配置重新拉取，
+                // 不用等缓存 TTL，也不会读到上一份列表
+                com.github.tvbox.osc.util.ConfigCacheCleaner.clearAll();
+
                 // 全部写完再通知调用方（可能重启进程）并关闭弹窗
                 if (listener != null) {
                     listener.onchange(newApi);
