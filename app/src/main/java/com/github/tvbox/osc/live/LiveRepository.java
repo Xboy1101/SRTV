@@ -56,6 +56,8 @@ public final class LiveRepository {
 
     private static final String CONFIG_CACHE_PREFIX = "live_config_";
     private static final int CONFIG_DOWNLOAD_TIMEOUT_MS = 10_000;
+    /** 直播源缓存有效期：超过就同步拉一次最新的，避免地址没变但内容更新了还一直用旧列表 */
+    private static final long LIVE_CACHE_TTL_MS = 30 * 60 * 1000L;
 
     private static final LiveRepository INSTANCE = new LiveRepository();
 
@@ -100,7 +102,30 @@ public final class LiveRepository {
                 configInlineLives == null ? null : configInlineLives.toString());
         configInlineLives = inlineLives;
         configLiveUrl = url;
-        if (changed) stale = true;
+        if (changed) {
+            stale = true;
+            // 订阅地址换了：清掉旧地址的缓存，避免下次进来还读到上一份列表
+            clearLiveCaches();
+        }
+    }
+
+    /** 清掉所有直播源缓存文件（地址变更时调用） */
+    private void clearLiveCaches() {
+        try {
+            File dir = App.getInstance().getFilesDir();
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                String name = f.getName();
+                if (name.startsWith(CONFIG_CACHE_PREFIX) && name.endsWith(".txt")) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+            LOG.i("Live caches cleared after url change");
+        } catch (Throwable th) {
+            LOG.e("clearLiveCaches failed: " + th.getMessage());
+        }
     }
 
     /** 列表新鲜时立即回调，否则在后台重新加载后回调；并发调用会合并为一次加载 */
@@ -247,6 +272,16 @@ public final class LiveRepository {
     private String readConfigLive(final String url) {
         final File cache = new File(App.getInstance().getFilesDir(), CONFIG_CACHE_PREFIX + MD5.string2MD5(url) + ".txt");
         if (cache.isFile() && cache.length() > 0) {
+            boolean expired = System.currentTimeMillis() - cache.lastModified() > LIVE_CACHE_TTL_MS;
+            if (expired) {
+                // 缓存过期：先同步拉一次最新的，成功就用新的；失败再退回旧缓存
+                String fresh = download(url);
+                if (fresh != null && writeCache(cache, fresh)) {
+                    LOG.i("Live cache expired, refreshed: " + url);
+                    return fresh;
+                }
+                LOG.e("Live cache expired but refresh failed, fallback to cache");
+            }
             try {
                 String content = readFile(cache);
                 executor.execute(new Runnable() {
