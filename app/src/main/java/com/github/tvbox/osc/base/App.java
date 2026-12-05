@@ -72,6 +72,9 @@ public class App extends MultiDexApplication {
     private static final String PLAYER_DEFAULT_SYSTEM_MIGRATED = "player_default_system_migrated";
     private static final String VOD_DEFAULT_EXO_MIGRATED = "vod_default_exo_migrated";
     private static final String REVOKED_LIVE_CACHE_PURGED = "revoked_live_cache_purged";
+    /** IJK 软解迁移标记：硬解在老盒子上常见「有声无画（灰屏）」 */
+    private static final String IJK_SOFT_MIGRATED = "ijk_soft_decode_migrated";
+
     private static final String UNAVAILABLE_PLAYER_MIGRATED = "unavailable_player_migrated";
     private static final String SIMPLIFIED_SETTINGS_MIGRATED = "simplified_settings_v3_migrated";
     private static final String PLAYER_COMPAT_V1_MIGRATED = "player_compat_v1_migrated";
@@ -234,7 +237,8 @@ public class App extends MultiDexApplication {
         if (hadPlayType) Hawk.put(HawkConfig.PLAY_TYPE, oldPlayType);
         if (hadLivePlayType) Hawk.put(HawkConfig.LIVE_PLAYER_TYPE, oldLivePlayType);
         putDefault(HawkConfig.HOME_REC_STYLE, true);
-        putDefault(HawkConfig.IJK_CODEC, "硬解码");           //IJK解码: 软解码, 硬解码
+        // IJK 默认走软解：部分电视盒子 MediaCodec 硬解只出声音不出画面（灰屏）
+        putDefault(HawkConfig.IJK_CODEC, "软解码");           //IJK解码: 软解码, 硬解码
         // 系统选项
         putDefault(HawkConfig.HOME_LOCALE, 0);               //语言: 0=中文, 1=英文
         putDefault(HawkConfig.THEME_SELECT, 0);              //主题: 0=夏日(默认), 1=哆啦, 2=百事, 3=鸣人, 4=小黄, 5=八神, 6=樱花, 7=奈飞
@@ -242,6 +246,7 @@ public class App extends MultiDexApplication {
         putDefault(HawkConfig.PARSE_WEBVIEW, true);          //嗅探Webview: true=系统自带, false=XWalkView
         putDefault(HawkConfig.DOH_URL, 0);                   //安全DNS: 0=关闭, 1=腾讯, 2=阿里, 3=360, 4=Google, 5=AdGuard, 6=Quad9
 
+        migrateIjKSoftDecode();
         migrateUnavailablePlayerType();
         migrateSimplifiedSettings();
         migratePlayerCompatDefaults();
@@ -288,6 +293,25 @@ public class App extends MultiDexApplication {
      * <p>不迁移的话，升级后设置页仍显示 IJK，播放走 PlayerHelper 的兜底改用 Exo，
      * 显示与实际不符。
      */
+    /**
+     * 一次性把 IJK 的「硬解码」切成「软解码」。
+     *
+     * <p>起因：部分电视盒子上 IJK 用 MediaCodec 硬解时只出声音、画面一直灰屏，软解正常。
+     * 只在没迁移过时执行一次，之后用户自己改的值不会被覆盖。
+     */
+    private static void migrateIjKSoftDecode() {
+        if (Hawk.get(IJK_SOFT_MIGRATED, false)) return;
+        try {
+            if ("硬解码".equals(Hawk.get(HawkConfig.IJK_CODEC, ""))) {
+                Hawk.put(HawkConfig.IJK_CODEC, "软解码");
+                LOG.i("IJK codec migrated: 硬解码 -> 软解码");
+            }
+        } catch (Throwable th) {
+            LOG.e("migrateIjKSoftDecode failed: " + th.getMessage());
+        }
+        Hawk.put(IJK_SOFT_MIGRATED, true);
+    }
+
     private void migrateUnavailablePlayerType() {
         if (Hawk.get(UNAVAILABLE_PLAYER_MIGRATED, false)) return;
         int vod = Hawk.get(HawkConfig.PLAY_TYPE, DEFAULT_VOD_PLAYER_TYPE);
