@@ -49,6 +49,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private boolean mIsPreparing;
 
     private LoadControl mLoadControl;
+    private boolean liveMode = false;
     private DefaultRenderersFactory mRenderersFactory;
     private DefaultTrackSelector mTrackSelector;
 
@@ -66,6 +67,15 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private boolean fastStart = false;
     /** 兼容软解模式：优先使用内置 FFmpeg 扩展解码器，规避老芯片硬解花屏或黑屏 */
     private boolean preferSoftwareDecoder = false;
+
+    /**
+     * 直播专用缓冲：直播不需要攒几十秒，攒多了只会拖慢起播。
+     * 最短缓冲 6 秒、最长 20 秒、攒够 0.8 秒即可开播。
+     */
+    public void setLiveMode(boolean live) {
+        this.liveMode = live;
+        this.mLoadControl = null;   // 下次创建播放器时按新配置重建
+    }
 
     public void setFastStart(boolean fastStart) {
         this.fastStart = fastStart;
@@ -113,7 +123,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mTrackSelector = new DefaultTrackSelector(mAppContext);
         }
         if (mLoadControl == null) {
-            mLoadControl = fastStart
+            mLoadControl = liveMode
+                    ? new DefaultLoadControl.Builder().setBufferDurationsMs(6000, 20000, 800, 1500).build()
+                    : fastStart
                     ? new DefaultLoadControl.Builder().setBufferDurationsMs(
                             DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
                             DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,

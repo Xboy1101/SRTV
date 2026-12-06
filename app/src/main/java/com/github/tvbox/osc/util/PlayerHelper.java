@@ -32,6 +32,12 @@ public class PlayerHelper {
 
     /** @param vodFastStart 点播传 true：Exo 缓冲 1 秒即开播；直播走上面的重载，保持默认缓冲 */
     public static void updateCfg(VideoView videoView, JSONObject playerCfg, int forcePlayerType, boolean vodFastStart) {
+        updateCfg(videoView, playerCfg, forcePlayerType, vodFastStart, false);
+    }
+
+    /** @param liveMode 直播传 true：Exo 用短缓冲（0.8 秒即可开播），显著缩短起播等待 */
+    public static void updateCfg(VideoView videoView, JSONObject playerCfg, int forcePlayerType,
+                                 boolean vodFastStart, boolean liveMode) {
         int playerType = Hawk.get(HawkConfig.PLAY_TYPE, PlaybackCompatProfile.PLAYER_EXO_HW);
         int renderType = Hawk.get(HawkConfig.PLAY_RENDER, PlaybackCompatProfile.RENDER_SURFACE);
         String ijkCode = Hawk.get(HawkConfig.IJK_CODEC, "软解码");
@@ -60,7 +66,8 @@ public class PlayerHelper {
                 @Override
                 public EXOmPlayer createPlayer(Context context) {
                     EXOmPlayer player = new EXOmPlayer(context);
-                    player.setFastStart(vodFastStart);
+                    player.setFastStart(vodFastStart || liveMode);
+                    player.setLiveMode(liveMode);
                     player.setPreferSoftwareDecoder(preferSw);
                     return player;
                 }

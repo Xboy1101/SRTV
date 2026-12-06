@@ -64,7 +64,7 @@ public class LivePlayerManager {
     }
 
     public void getDefaultLiveChannelPlayer(VideoView videoView) {
-        PlayerHelper.updateCfg(videoView, defaultPlayerConfig);
+        PlayerHelper.updateCfg(videoView, defaultPlayerConfig, -1, false, true);
         try {
             currentPlayerConfig = new JSONObject(defaultPlayerConfig.toString());
         } catch (JSONException e) {
@@ -82,7 +82,7 @@ public class LivePlayerManager {
             if (currentPlayerConfig.getInt("pl") != defaultPlayerConfig.getInt("pl")) {
                 JSONObject cfg = new JSONObject(defaultPlayerConfig.toString());
                 cfg.put("sc", scale);
-                PlayerHelper.updateCfg(videoView, cfg);
+                PlayerHelper.updateCfg(videoView, cfg, -1, false, true);
                 currentPlayerConfig = cfg;
             } else if (currentPlayerConfig.getInt("sc") != scale) {
                 videoView.setScreenScaleType(scale);
@@ -121,7 +121,7 @@ public class LivePlayerManager {
             defaultPlayerConfig.put("pl", playerType);
             JSONObject cfg = new JSONObject(currentPlayerConfig.toString());
             cfg.put("pl", playerType);
-            PlayerHelper.updateCfg(videoView, cfg);
+            PlayerHelper.updateCfg(videoView, cfg, -1, false, true);
             currentPlayerConfig = cfg;
         } catch (JSONException e) {
             e.printStackTrace();
