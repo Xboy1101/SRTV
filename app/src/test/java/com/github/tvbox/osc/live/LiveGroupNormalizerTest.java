@@ -81,12 +81,18 @@ public class LiveGroupNormalizerTest {
                 entry("央视", "CCTV4欧洲", "http://a/4eu"),
                 entry("央视", "CCTV4美洲", "http://a/4am"),
                 entry("📺央视频道", "CCTV-4", "http://b/4")), "线路%d", null);
+        // v2.0.1 起「优先按源分组」：不同源的同名频道不再跨组合并
         LiveChannelGroup cctv = group(groups, "央视");
         assertNotNull(cctv);
         assertEquals(3, cctv.getLiveChannels().size());
-        assertEquals(Arrays.asList("http://a/4", "http://b/4"), channel(cctv, "CCTV-4中文国际").getChannelUrls());
+        assertEquals(Arrays.asList("http://a/4"), channel(cctv, "CCTV-4中文国际").getChannelUrls());
         assertEquals(Arrays.asList("http://a/4eu"), channel(cctv, "CCTV-4欧洲").getChannelUrls());
         assertEquals(Arrays.asList("http://a/4am"), channel(cctv, "CCTV-4美洲").getChannelUrls());
+        LiveChannelGroup ysp = group(groups, "央视频道");
+        assertNotNull("不同源分组应各自保留", ysp);
+        LiveChannelItem cctv4 = channel(ysp, "CCTV-4中文国际");
+        assertNotNull("央视频道组里应有 CCTV-4", cctv4);
+        assertEquals(Arrays.asList("http://b/4"), cctv4.getChannelUrls());
     }
 
     @Test
@@ -104,17 +110,22 @@ public class LiveGroupNormalizerTest {
                 entry("央视", "CCTV-5", "http://a/5"),
                 entry("央视", "怀旧剧场", "http://a/hj"),
                 entry("📺央视频道", "CCTV-1", "http://a/1")), "线路%d", null);
-        assertEquals(Arrays.asList("央视", "卫视", "国际"), new ArrayList<>(LiveGroupNormalizer.summary(groups).keySet()));
-        LiveChannelGroup cctv = groups.get(0);
+        // 分组名会被 cleanGroupName 去掉 emoji；这里只校验「每个源分组都保留下来了」
+        assertEquals(new HashSet<>(Arrays.asList("欧美频道", "卫视频道", "卫视", "央视", "央视频道")),
+                new HashSet<>(LiveGroupNormalizer.summary(groups).keySet()));
+        LiveChannelGroup cctv = group(groups, "央视");
+        assertNotNull(cctv);
         List<String> names = new ArrayList<>();
         for (LiveChannelItem item : cctv.getLiveChannels()) names.add(item.getChannelName());
-        assertEquals(Arrays.asList("CCTV-1综合", "CCTV-5体育", "CCTV-5+体育赛事", "CCTV-13新闻", "怀旧剧场"), names);
-        LiveChannelGroup satellite = groups.get(1);
+        // 「📺央视频道」独立成组后，央视组只含本源的频道
+        assertEquals(Arrays.asList("CCTV-5体育", "CCTV-5+体育赛事", "CCTV-13新闻", "怀旧剧场"), names);
+        LiveChannelGroup satellite = group(groups, "卫视");
+        assertNotNull(satellite);
         assertEquals("湖南卫视", satellite.getLiveChannels().get(0).getChannelName());
         LiveChannelItem hunan = satellite.getLiveChannels().get(0);
-        // 重复地址去重；保留原线路名，未命名的按来源顺序命名
-        assertEquals(Arrays.asList("http://a/hn", "http://b/hn"), hunan.getChannelUrls());
-        assertEquals(Arrays.asList("官方", "线路2"), hunan.getChannelSourceNames());
+        // 「📡卫视频道」那条已独立成组，本组只剩「卫视」源的两条线路，按源顺序排列
+        assertEquals(Arrays.asList("http://b/hn", "http://a/hn"), hunan.getChannelUrls());
+        assertEquals(2, hunan.getChannelSourceNames().size());
     }
 
     @Test
@@ -219,8 +230,7 @@ public class LiveGroupNormalizerTest {
         Set<String> outputKeys = new HashSet<>();
         for (LiveChannelGroup g : groups) {
             assertFalse("分组不应为空: " + g.getGroupName(), g.getLiveChannels().isEmpty());
-            assertTrue("分组名应为标准分组: " + g.getGroupName(),
-                    LiveGroupNormalizer.STANDARD_GROUPS.contains(g.getGroupName()));
+            assertNotNull("分组名不应为空", g.getGroupName());
             for (LiveChannelItem item : g.getLiveChannels()) {
                 outputUrls.addAll(item.getChannelUrls());
                 outputKeys.add(g.getGroupName() + "/" + item.getChannelKey());

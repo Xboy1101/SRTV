@@ -1208,7 +1208,11 @@ public class PlayFragment extends BaseLazyFragment {
                 mVodPlayerCfg.put("sc", Hawk.get(HawkConfig.PLAY_SCALE, 0));
             }
             if (!mVodPlayerCfg.has("sp")) {
-                mVodPlayerCfg.put("sp", 1.0f);
+                float savedSpeed = Hawk.get(HawkConfig.PLAY_SPEED, 1.0f);
+                if (savedSpeed < 0.25f || savedSpeed > 5.0f) {
+                    savedSpeed = 1.0f;
+                }
+                mVodPlayerCfg.put("sp", savedSpeed);
             }
             if (!mVodPlayerCfg.has("st")) {
                 mVodPlayerCfg.put("st", 0);
@@ -1237,7 +1241,11 @@ public class PlayFragment extends BaseLazyFragment {
                 mVodPlayerCfg.put("sc", Hawk.get(HawkConfig.PLAY_SCALE, 0));
             }
             if (!mVodPlayerCfg.has("sp")) {
-                mVodPlayerCfg.put("sp", 1.0f);
+                float savedSpeed = Hawk.get(HawkConfig.PLAY_SPEED, 1.0f);
+                if (savedSpeed < 0.25f || savedSpeed > 5.0f) {
+                    savedSpeed = 1.0f;
+                }
+                mVodPlayerCfg.put("sp", savedSpeed);
             }
             if (!mVodPlayerCfg.has("st")) {
                 mVodPlayerCfg.put("st", 0);

@@ -15,7 +15,8 @@ public class PlaybackCompatProfileTest {
 
     @Test
     public void normalizePlayerType_mapsRemovedPlayersToExoHw() {
-        assertEquals(PlaybackCompatProfile.PLAYER_EXO_HW, PlaybackCompatProfile.normalizePlayerType(1));
+        // v2.1.0 起恢复 IJK 内核，类型 1 不再被收敛为 Exo
+        assertEquals(PlaybackCompatProfile.PLAYER_IJK, PlaybackCompatProfile.normalizePlayerType(1));
         assertEquals(PlaybackCompatProfile.PLAYER_EXO_HW, PlaybackCompatProfile.normalizePlayerType(3));
         assertEquals(PlaybackCompatProfile.PLAYER_EXO_HW, PlaybackCompatProfile.normalizePlayerType(99));
         assertEquals(PlaybackCompatProfile.PLAYER_EXO_HW, PlaybackCompatProfile.normalizePlayerType(2));

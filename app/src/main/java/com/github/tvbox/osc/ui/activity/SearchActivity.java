@@ -52,6 +52,8 @@ import com.github.tvbox.osc.ui.dialog.SelectDialog;
 import com.github.tvbox.osc.ui.tv.QRCodeGen;
 import com.github.tvbox.osc.ui.tv.widget.CustomEditText;
 import com.github.tvbox.osc.ui.tv.widget.SearchKeyboard;
+import com.github.tvbox.osc.util.ContentSafetyFilter;
+import com.github.tvbox.osc.util.EpisodeMatcher;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.PlayableStreamFilter;
@@ -225,7 +227,7 @@ public class SearchActivity extends BaseActivity {
                 if (!streamFilter.isPlayableOnly() || isFinishing()) return;
                 List<Movie.Video> single = new ArrayList<>(1);
                 single.add(video);
-                if (SearchResultMerger.merge(searchAdapter, mGridView, single, searchTitle, siteElapsed)) {
+                if (SearchResultMerger.merge(searchAdapter, mGridView, single, searchTitle, siteElapsed, streamFilter)) {
                     showSearchResultsPane();
                 }
             }
@@ -301,7 +303,7 @@ public class SearchActivity extends BaseActivity {
 
             @Override
             public void onItemClick(TvRecyclerView parent, View itemView, int position) {
-
+                openSearchResultAt(itemView, position);
             }
         });
         mGridView.setHasFixedSize(true);
@@ -312,36 +314,12 @@ public class SearchActivity extends BaseActivity {
         else
             mGridView.setLayoutManager(new V7GridLayoutManager(this.mContext, 4));
         searchAdapter = new SearchAdapter();
+        searchAdapter.setQualityLabelProvider(video -> streamFilter == null ? "" : streamFilter.getQualityLabel(video));
         mGridView.setAdapter(searchAdapter);
         searchAdapter.setOnItemClickListener(new BaseQuickAdapter.OnItemClickListener() {
             @Override
             public void onItemClick(BaseQuickAdapter adapter, View view, int position) {
-                FastClickCheckUtil.check(view);
-                Movie.Video video = searchAdapter.getData().get(position);
-                if (video != null) {
-                    try {
-                        if (sourceViewModel != null) {
-                            pauseRunnable = sourceViewModel.shutdownNow();
-                            JsLoader.stopAll();
-                            sourceViewModel.destroyExecutor();
-                        }
-                    } catch (Throwable th) {
-                        th.printStackTrace();
-                    }
-                    Bundle bundle = new Bundle();
-                    bundle.putString("id", video.id);
-                    bundle.putString("sourceKey", video.sourceKey);
-                    if (streamFilter != null) {
-                        PlayableStreamFilter.Preloaded pre = streamFilter.getPreloaded(video);
-                        if (pre != null) {
-                            String token = SmartSourceResolver.putPreloadedVod(pre.vodInfo);
-                            if (token != null) bundle.putString(SmartSourceResolver.EXTRA_PRELOADED_TOKEN, token);
-                            if (pre.matchedFlag != null) bundle.putString(SmartSourceResolver.EXTRA_PREFERRED_FLAG, pre.matchedFlag);
-                        }
-                    }
-                    SearchResultMerger.putCandidates(bundle, new ArrayList<>(searchAdapter.getData()), video);
-                    jumpActivity(DetailActivity.class, bundle);
-                }
+                openSearchResultAt(view, position);
             }
         });
         tvSearch.setOnClickListener(new View.OnClickListener() {
@@ -800,13 +778,48 @@ public class SearchActivity extends BaseActivity {
         mGridView.setVisibility(View.VISIBLE);
     }
 
+    private long lastResultOpenAt = 0L;
+
+    private void openSearchResultAt(View view, int position) {
+        long now = SystemClock.elapsedRealtime();
+        if (now - lastResultOpenAt < 450L) return;
+        if (position < 0 || position >= searchAdapter.getData().size()) return;
+        Movie.Video video = searchAdapter.getData().get(position);
+        if (video == null) return;
+        lastResultOpenAt = now;
+        if (view != null) FastClickCheckUtil.check(view);
+        try {
+            if (sourceViewModel != null) {
+                pauseRunnable = sourceViewModel.shutdownNow();
+                JsLoader.stopAll();
+                sourceViewModel.destroyExecutor();
+            }
+        } catch (Throwable th) {
+            th.printStackTrace();
+        }
+        Bundle bundle = new Bundle();
+        bundle.putString("id", video.id);
+        bundle.putString("sourceKey", video.sourceKey);
+        if (streamFilter != null) {
+            PlayableStreamFilter.Preloaded pre = streamFilter.getPreloaded(video);
+            if (pre != null) {
+                String token = SmartSourceResolver.putPreloadedVod(pre.vodInfo);
+                if (token != null) bundle.putString(SmartSourceResolver.EXTRA_PRELOADED_TOKEN, token);
+                if (pre.matchedFlag != null) bundle.putString(SmartSourceResolver.EXTRA_PREFERRED_FLAG, pre.matchedFlag);
+            }
+        }
+        SearchResultMerger.putCandidates(bundle, new ArrayList<>(searchAdapter.getData()), video);
+        jumpActivity(DetailActivity.class, bundle);
+    }
+
     private void rebuildSearchList() {
         if (streamFilter == null) return;
         List<Movie.Video> source = streamFilter.isPlayableOnly()
                 ? streamFilter.getVerifiedItems()
                 : streamFilter.getAllItems();
-        List<Movie.Video> ranked = SourceRanker.rank(source, SearchResultMerger.VIDEO_KEYS,
-                searchTitle, SiteQualityStore.quality(), siteElapsed);
+        List<Movie.Video> ranked = SearchResultMerger.rankWithQuality(source,
+                searchTitle, SiteQualityStore.quality(), siteElapsed,
+                streamFilter.isPlayableOnly() ? streamFilter : null);
         searchAdapter.setNewData(ranked);
         if (!ranked.isEmpty()) {
             showSearchResultsPane();
@@ -874,21 +887,24 @@ public class SearchActivity extends BaseActivity {
                 continue;
             }
             siteKey.add(bean.getKey());
-            allRunCount.incrementAndGet();
         }
         if (siteKey.size() <= 0) {
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
             //showEmpty();
             return;
         }
-
-        for (String key : siteKey) {
-            sourceViewModel.execute(new Runnable() {
-                @Override
-                public void run() {
-                    sourceViewModel.getSearch(key, searchTitle);
-                }
-            });
+        List<String> queries = EpisodeMatcher.buildSearchQueries(searchTitle);
+        if (queries.isEmpty()) queries.add(searchTitle);
+        allRunCount.set(siteKey.size() * queries.size());
+        for (final String q : queries) {
+            for (final String key : siteKey) {
+                sourceViewModel.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        sourceViewModel.getSearch(key, q);
+                    }
+                });
+            }
         }
     }
 
@@ -897,17 +913,22 @@ public class SearchActivity extends BaseActivity {
             List<Movie.Video> data = new ArrayList<>();
             long elapsed = SystemClock.elapsedRealtime() - searchStartAt;
             for (Movie.Video video : absXml.movie.videoList) {
+                if (video == null) continue;
+                if (ContentSafetyFilter.isBlockedRecord(video.sourceKey, video.type, video.name)) continue;
+                if (!EpisodeMatcher.isRelevantSearchResult(searchTitle, video.name)) continue;
                 data.add(video);
                 if (video.sourceKey != null && !siteElapsed.containsKey(video.sourceKey)) {
                     siteElapsed.put(video.sourceKey, elapsed);
                 }
             }
-            if (streamFilter != null) {
-                streamFilter.submit(data, searchTitle);
-            }
-            if (streamFilter == null || !streamFilter.isPlayableOnly()) {
-                if (SearchResultMerger.merge(searchAdapter, mGridView, data, searchTitle, siteElapsed)) {
-                    showSearchResultsPane();
+            if (!data.isEmpty()) {
+                if (streamFilter != null) {
+                    streamFilter.submit(data, searchTitle);
+                }
+                if (streamFilter == null || !streamFilter.isPlayableOnly()) {
+                    if (SearchResultMerger.merge(searchAdapter, mGridView, data, searchTitle, siteElapsed)) {
+                        showSearchResultsPane();
+                    }
                 }
             }
         }

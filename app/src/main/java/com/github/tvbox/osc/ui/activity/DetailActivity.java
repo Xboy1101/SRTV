@@ -341,6 +341,11 @@ public class DetailActivity extends BaseActivity {
         } else {
             tvPlay.setVisibility(View.VISIBLE);
             tvPlay.requestFocus();
+            tvPlay.post(() -> {
+                if (!isFinishing() && tvPlay.getVisibility() == View.VISIBLE) {
+                    tvPlay.requestFocus();
+                }
+            });
         }
 
         mSeriesGroupView = findViewById(R.id.mSeriesGroupView);
@@ -957,6 +962,13 @@ public class DetailActivity extends BaseActivity {
                             // 从海报点进来：详情页数据就绪后直接起播，不用再点一次
                             autoPlay = false;
                             jumpToPlay();
+                        } else if (tvPlay.getVisibility() == View.VISIBLE) {
+                            // 上游 v1.0.26：数据就绪后把焦点交给「播放」按钮，避免遥控器无处可去
+                            tvPlay.post(() -> {
+                                if (!isFinishing() && getCurrentFocus() == null) {
+                                    tvPlay.requestFocus();
+                                }
+                            });
                         }
                     } else {
                         mGridViewFlag.setVisibility(View.GONE);

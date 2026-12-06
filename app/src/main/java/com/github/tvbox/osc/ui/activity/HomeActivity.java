@@ -423,7 +423,10 @@ public class HomeActivity extends BaseActivity {
             }
         });
         setLoadSir(this.contentLayout);
-        //mHandler.postDelayed(mFindFocus, 250);
+        // 顶栏核心豆瓣分类（首页/电影/剧集/综艺/动漫/纪录片）与采集站解耦，冷启动立刻渲染不再等待首源回调
+        sortAdapter.setNewData(buildHomeCategories(new ArrayList<>()));
+        initViewPager(null);
+        showSuccess();
     }
     //站点切换
     public static void homeRecf() {
@@ -455,12 +458,25 @@ public class HomeActivity extends BaseActivity {
                     return;
                 }
                 showSuccess();
-                if (absXml != null && absXml.classes != null && absXml.classes.sortList != null) {
-                    sortAdapter.setNewData(buildHomeCategories(absXml.classes.sortList));
-                } else {
-                    sortAdapter.setNewData(buildHomeCategories(new ArrayList<>()));
-                }
+                List<MovieSort.SortData> nextCategories = (absXml != null && absXml.classes != null && absXml.classes.sortList != null)
+                        ? buildHomeCategories(absXml.classes.sortList)
+                        : buildHomeCategories(new ArrayList<>());
+                if (pageAdapter == null || fragments.isEmpty() || sortAdapter.getData().isEmpty()) {
+                    sortAdapter.setNewData(nextCategories);
                 initViewPager(absXml);
+                } else {
+                    boolean added = false;
+                    for (MovieSort.SortData cat : nextCategories) {
+                        if (cat != null && !containsCategoryId(sortAdapter.getData(), cat.id)) {
+                            sortAdapter.addData(cat);
+                            fragments.add(GridFragment.newInstance(cat));
+                            added = true;
+                        }
+                    }
+                    if (added) {
+                        pageAdapter.notifyDataSetChanged();
+                    }
+                }
                 // takagen99 : Switch to show / hide source title
                 SourceBean home = ApiConfig.get().getHomeSourceBean();
                 tvName.clearAnimation();
@@ -471,6 +487,26 @@ public class HomeActivity extends BaseActivity {
                 }
             }
         });
+    }
+
+    private static boolean containsCategoryId(List<MovieSort.SortData> list, String id) {
+        if (list == null || id == null) return false;
+        for (MovieSort.SortData s : list) {
+            if (s != null && id.equals(s.id)) return true;
+        }
+        return false;
+    }
+
+    private static boolean sameCategoryIds(List<MovieSort.SortData> a, List<MovieSort.SortData> b) {
+        if (a == null || b == null || a.size() != b.size()) return false;
+        for (int i = 0; i < a.size(); i++) {
+            MovieSort.SortData sa = a.get(i);
+            MovieSort.SortData sb = b.get(i);
+            String ia = sa == null ? "" : String.valueOf(sa.id);
+            String ib = sb == null ? "" : String.valueOf(sb.id);
+            if (!ia.equals(ib)) return false;
+        }
+        return true;
     }
 
     private List<MovieSort.SortData> buildHomeCategories(List<MovieSort.SortData> rawCategories) {
@@ -743,6 +779,13 @@ public class HomeActivity extends BaseActivity {
 
     private void initViewPager(AbsSortXml absXml) {
         setPosterBrowseMode(false);
+        if (mViewPager.getAdapter() != null) {
+            mViewPager.setAdapter(null);
+            try {
+                getSupportFragmentManager().executePendingTransactions();
+            } catch (Throwable ignored) {
+            }
+        }
         if (sortAdapter.getData().size() > 0) {
             fragments.clear();
             currentSelected = Math.min(currentSelected, sortAdapter.getData().size() - 1);
