@@ -1,6 +1,13 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.0-python（Python 版：支持 .py 爬虫脚本）
+
+- 仓库本身带 `python` 构建变体（Chaquopy + pyramid 模块），之前一直只出 `normal` 版，`pyLoader` 是空实现。
+- 修好 Python 版的构建：`buildPython` 原来写死成作者本机的 Windows 路径，改为可用 `CHAQUOPY_BUILD_PYTHON` 覆盖、默认 `/usr/bin/python3`；`pyquery` 锁 1.4.3（2.x 依赖的 cssselect>=1.5 不在 Chaquopy 源里）、`jsonpath` 锁 0.82。
+- 产物 `StarRiverTV-v2.2.0-release-universal-python.apk`（52.6 MB，标准版 34.2 MB），内含 CPython 3.8 + lxml/requests/pyquery/pycryptodome 等。
+- 配置里 `api` 指向 `.py` 的站点即可直接用（脚本会被下载到本地再由 `SourceFileLoader` 加载 `Spider` 类）。
+
 ## v2.2.0（合并上游 Summer TV v1.0.26）
 
 ### 从上游带入
