@@ -1,6 +1,12 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.1（支持把 .py / .js 爬虫当直播源）
+
+- `lives` 里带 `api` 字段（指向 `.py` / `.js` 爬虫）的条目，现在会加载 spider 并调用 `liveContent()` 取 M3U，和普通订阅地址一起合并进直播列表。
+- 前提是装 **Python 版**（或该脚本为 .js 时标准版也行）；标准版没有 Python 运行时，这类源会静默跳过，不影响其他源。
+- 配套：`http://8.137.59.94/jiekou/py.json` 里已加入「央视频·爬虫」直播源（脚本托管在 `http://8.137.59.94/py/yangshipin.py`）。
+
 ## v2.2.0-python（Python 版：支持 .py 爬虫脚本）
 
 - 仓库本身带 `python` 构建变体（Chaquopy + pyramid 模块），之前一直只出 `normal` 版，`pyLoader` 是空实现。

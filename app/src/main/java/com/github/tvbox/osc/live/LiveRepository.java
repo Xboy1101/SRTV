@@ -4,7 +4,10 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 
+import com.github.catvod.crawler.Spider;
 import com.github.catvod.net.OkHttp;
+import com.github.tvbox.osc.api.ApiConfig;
+import com.github.tvbox.osc.bean.SourceBean;
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.base.App;
 import com.github.tvbox.osc.util.HawkConfig;
@@ -182,7 +185,11 @@ public final class LiveRepository {
         // 本分支不打包任何直播源：来源只有三个 —— 配置 JSON 内联的 lives、
         // 配置里声明的订阅地址、用户在「关于 → 配置地址」里单独填写的直播地址。
         JsonArray inline = configInlineLives;
-        if (inline != null) entries.addAll(parseInlineLives(inline));
+        if (inline != null) {
+            entries.addAll(parseInlineLives(inline));
+            // 爬虫形式的直播源：lives 里带 api（.py / .js）的条目，交给 spider.liveContent() 出 M3U
+            appendSpiderLives(entries, inline);
+        }
         String url = configLiveUrl;
         if (url != null) appendEntries(entries, "config", readConfigLive(url), true);
         String userLive = com.github.tvbox.osc.util.Defaults.or(
@@ -222,6 +229,55 @@ public final class LiveRepository {
             target.add(entry);
         }
         LOG.i("Live source " + sourceName + ": entries=" + (target.size() - before));
+    }
+
+    /**
+     * 爬虫形式的直播源。
+     *
+     * <p>配置的 lives 里如果某条带 {@code api} 字段（指向 .py / .js 爬虫脚本），
+     * 就按站点方式把 spider 加载起来，调用它的 {@code liveContent()} 拿 M3U 文本。
+     * normal 变体没有 Python 运行时，会返回空串，这里静默跳过。
+     */
+    private void appendSpiderLives(List<LiveSourceParser.Entry> entries, JsonArray lives) {
+        for (JsonElement element : lives) {
+            if (!element.isJsonObject()) continue;
+            JsonObject obj = element.getAsJsonObject();
+            String api = jsonString(obj, "api");
+            if (api == null || api.trim().isEmpty()) continue;
+            String name = jsonString(obj, "name");
+            if (name == null || name.isEmpty()) name = api;
+            String key = jsonString(obj, "key");
+            if (key == null || key.isEmpty()) key = "live_" + Integer.toHexString(api.hashCode());
+            String ext = obj.has("ext") && obj.get("ext").isJsonObject()
+                    ? obj.get("ext").toString() : "{}";
+            try {
+                SourceBean bean = new SourceBean();
+                bean.setKey(key);
+                bean.setName(name);
+                bean.setApi(api);
+                bean.setType(3);
+                bean.setExt(ext);
+                Spider spider = ApiConfig.get().getCSP(bean);
+                if (spider == null) {
+                    LOG.e("spider live " + name + ": spider 加载失败（normal 版不支持脚本源？）");
+                    continue;
+                }
+                String m3u = spider.liveContent("");
+                appendEntries(entries, "spider:" + name, m3u, false);
+            } catch (Throwable th) {
+                LOG.e("spider live " + name + " failed: " + th.getMessage());
+            }
+        }
+    }
+
+    private static String jsonString(JsonObject obj, String key) {
+        try {
+            if (obj.has(key) && obj.get(key).isJsonPrimitive()) {
+                return obj.get(key).getAsString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     /** 配置自带源沿用 TVBox 约定：分组名「名称_密码」 */
