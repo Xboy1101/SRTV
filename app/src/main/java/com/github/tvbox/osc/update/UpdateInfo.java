@@ -58,7 +58,7 @@ public class UpdateInfo {
 
     public boolean isValid() {
         return versionCode > 0
-                && apkUrl != null && apkUrl.startsWith("https://")
+                && apkUrl != null && (apkUrl.startsWith("https://") || apkUrl.startsWith("http://"))
                 && sha256 != null && sha256.length() == 64;
     }
 }

@@ -63,7 +63,7 @@ public final class UpdateChecker {
     }
 
     public static void check(final String endpoint, final Callback callback) {
-        if (endpoint == null || !endpoint.startsWith("https://")) {
+        if (endpoint == null || !(endpoint.startsWith("https://") || endpoint.startsWith("http://"))) {
             MAIN.post(callback::onNoUpdate);
             return;
         }
