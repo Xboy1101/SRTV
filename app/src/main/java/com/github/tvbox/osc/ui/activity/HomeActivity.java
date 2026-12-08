@@ -177,6 +177,11 @@ public class HomeActivity extends BaseActivity {
 
     // takagen99: Added to allow read string
     public static Resources getRes() {
+        // App 是 Application，进程一启动就存在；不能依赖首页跑过没跑过。
+        // 配置加载（ApiConfig）等启动早期路径也会调到这里，res 为空时直接兜底。
+        if (res == null) {
+            res = App.getInstance().getResources();
+        }
         return res;
     }
 

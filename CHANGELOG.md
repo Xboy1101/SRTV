@@ -1,6 +1,11 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.5（修复启动早期 getRes() 空指针）
+
+- `HomeActivity.getRes()` 原来直接返回静态 `res`，只有首页跑过才会赋值；而配置加载（`ApiConfig.isEmbeddedDefaultApi`）等**启动早期**路径也会调用它，`res` 为 null 时直接空指针闪退——用带数据源的配置时必现。
+- 改为 `res == null` 时回退 `App.getInstance().getResources()`（Application 进程启动即存在），全 App 31 处 `getRes()` 调用点一并修好。
+
 ## v2.2.4（崩溃日志查看 + 配置解析加固）
 
 - **长按「关于」页版本号**：弹出最近一次崩溃堆栈（来自本机 `files/crash/`），方便在电视上直接截图反馈。
