@@ -1,6 +1,17 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.2（清空出厂默认配置，App 不再预置任何内容源）
+
+- `Defaults.CONFIG` / `Defaults.LIVE` / `Defaults.EPG` 三条出厂地址**全部清空**，App 装好后不带任何点播配置、直播源、EPG。
+- 首次启动会弹「还没有配置内容源」，点「去配置」直接打开配置弹窗（`HomeActivity.showNoConfigGuide`，原本就有这条路径）。
+- 相关路径本就按「空值 = 没有默认」处理，无需改调用方：
+  - `ApiConfig.loadConfig()` 空值 → `error("-1")` → 走上面的引导；
+  - `LiveRepository.buildGroups()` 空值 → 跳过用户直播地址，仍会合并配置 JSON 自带的 `lives`；
+  - EPG 空值 → `StringUtils.isBlank()` 判断已覆盖。
+- 应用内更新渠道（`update_check_url`）保持不变。
+- 下载页文案同步改成「需要手动配置」。
+
 ## v2.3.1（同步外部修订版 FastSearchActivity / PlaybackCandidates）
 
 - 合入外部修订的两个文件：`FastSearchActivity.java`、`PlaybackCandidates.java`。
