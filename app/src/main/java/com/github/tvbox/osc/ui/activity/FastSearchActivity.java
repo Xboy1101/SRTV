@@ -32,9 +32,9 @@ import com.github.tvbox.osc.util.SearchKeywords;
 import com.github.tvbox.osc.util.ContentSafetyFilter;
 import com.github.tvbox.osc.util.EpisodeMatcher;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
+import com.github.tvbox.osc.util.PlaybackCandidates;
 import com.github.tvbox.osc.util.PlayableStreamFilter;
 import com.github.tvbox.osc.util.SearchHelper;
-import com.github.tvbox.osc.util.PlaybackCandidates;
 import com.github.tvbox.osc.util.SearchResultMerger;
 import com.github.tvbox.osc.util.SiteQualityStore;
 import com.github.tvbox.osc.util.SmartSourceResolver;
@@ -685,7 +685,7 @@ public class FastSearchActivity extends BaseActivity {
                 if (pre.matchedFlag != null) bundle.putString(SmartSourceResolver.EXTRA_PREFERRED_FLAG, pre.matchedFlag);
             }
         }
-        // 同名的其他站点按当前排序交给播放页，播放失败时自动换源。
+        // 同名的其他站点按当前排序交给播放页，播放失败时自动换源
         // 候选列表在后台算（逐条标题正则解析很耗时），先占 token 立即进详情页，不卡主线程
         String candidateToken = PlaybackCandidates.reserveToken();
         bundle.putString(PlaybackCandidates.EXTRA_TOKEN, candidateToken);
@@ -694,8 +694,7 @@ public class FastSearchActivity extends BaseActivity {
         final Movie.Video selected = video;
         new Thread(() -> {
             try {
-                List<PlaybackCandidates.Candidate> list = PlaybackCandidates.compute(
-                        all, SearchResultMerger.VIDEO_KEYS, SearchResultMerger.VIDEO_ID, selected);
+                List<PlaybackCandidates.Candidate> list = PlaybackCandidates.compute(all, SearchResultMerger.VIDEO_KEYS, SearchResultMerger.VIDEO_ID, selected);
                 PlaybackCandidates.fill(candidateToken, list);
             } catch (Throwable t) {
                 t.printStackTrace();

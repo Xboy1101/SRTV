@@ -1,6 +1,12 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.1（同步外部修订版 FastSearchActivity / PlaybackCandidates）
+
+- 合入外部修订的两个文件：`FastSearchActivity.java`、`PlaybackCandidates.java`。
+- `PlaybackCandidates`：`put()` 移到 `compute()` 之前，补充说明「逐条标题要跑 titleKey（Unicode 归一化 + 多个正则），不要在主线程对几百条结果调用」；行尾统一为 LF。
+- `FastSearchActivity`：import 顺序整理，异步取候选那段保持 `reserveToken → compute → fill` 不变。
+
 ## v2.3.0（点搜索结果不再卡顿：同名候选改后台计算）
 
 - 点搜索结果进详情页时，原来要在主线程逐条跑 `EpisodeMatcher` 标题正则挑「同名的其他站点」，
