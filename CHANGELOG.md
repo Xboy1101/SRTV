@@ -1,6 +1,12 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.7（修复快速搜索按站点过滤被主列表顶掉）
+
+- `FastSearchActivity.filterResult()` 之前从不设置 `isFilterMode`，全 App 只有 `search()` 会把它设回 false。
+- 结果：点某个站点后过滤列表刚出来，后台一回调 `rebuildDisplayedList()`，看到 `isFilterMode == false` 就把主列表重新顶上来，表现成「又回到搜索页」；再叠一次刷新，标题变成「全部结果 0」。
+- 修法：选「全部」时 `isFilterMode = false`，选具体站点时 `isFilterMode = true`。
+
 ## v2.2.6（修复 getIJKCodec 列表为空时越界）
 
 - 配置里没带 `ijk` 段（或解析失败）时 `ijkCodes` 为空，`getIJKCodec()` 原来会 `get(0)` 越界、或对 null 列表遍历空指针。

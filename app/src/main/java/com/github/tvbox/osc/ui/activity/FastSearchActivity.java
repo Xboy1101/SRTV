@@ -331,6 +331,8 @@ public class FastSearchActivity extends BaseActivity {
 
     private void filterResult(String spName) {
         if (getString(R.string.fs_show_all).equals(spName)) {
+            // 选「全部」：退出过滤态，后台回调才不会再被挡回去
+            isFilterMode = false;
             mGridView.setVisibility(View.VISIBLE);
             mGridViewFilter.setVisibility(View.GONE);
             return;
@@ -340,6 +342,9 @@ public class FastSearchActivity extends BaseActivity {
 
         if (key.equals(searchFilterKey)) return;
         searchFilterKey = key;
+        // 选具体站点：进入过滤态。否则后台 rebuildDisplayedList 看到 false
+        // 会把主列表重新顶上来，表现成「又回到搜索页、标题变成全部结果 0」
+        isFilterMode = true;
 
         List<Movie.Video> list = resultVods.get(key);
         // 复制一份：setNewData 会直接持有传入的列表
