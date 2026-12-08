@@ -1,6 +1,14 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.8（快速搜索过滤态彻底修好）
+
+- 承接 v2.2.7：`isFilterMode` 之后，把过滤态下其它会「抢画面 / 抢标题」的路径一并堵掉。
+- `updateHeaderText()`：过滤态下标题显示「当前站点 : N」，不再被后台的全局计数覆盖成「全部结果 0」。
+- `rebuildDisplayedList()`：过滤态下后台来新结果时只刷新当前站点的列表（`refreshFilterList()`），主列表和标题都不动。
+- 新增 `refreshFilterList()`：`filterResult()` 与后台回调共用，切站点/来新结果都走同一套刷新逻辑。
+- 选「全部」时把标题恢复成全局计数，不会停留在「当前站点」。
+
 ## v2.2.7（修复快速搜索按站点过滤被主列表顶掉）
 
 - `FastSearchActivity.filterResult()` 之前从不设置 `isFilterMode`，全 App 只有 `search()` 会把它设回 false。

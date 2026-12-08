@@ -30,6 +30,7 @@
     <string name="fs_filter_all">全部源</string>
     <string name="fs_results_playable">可播结果 : %1$d</string>
     <string name="fs_results_probing">可播结果 : %1$d（筛选中…）</string>
+    <string name="fs_results_site">当前站点 : %1$d</string>
     <string name="fs_results_all">全部结果 : %1$d</string>
     <string name="fs_no_playable_tip">未检测到直链可播源，已为你切换为全部源</string>
 </resources>

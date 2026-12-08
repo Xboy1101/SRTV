@@ -335,6 +335,10 @@ public class FastSearchActivity extends BaseActivity {
             isFilterMode = false;
             mGridView.setVisibility(View.VISIBLE);
             mGridViewFilter.setVisibility(View.GONE);
+            if (streamFilter != null) {
+                updateHeaderText(streamFilter.getPlayableCount(), streamFilter.getTotalCount(),
+                        streamFilter.isProbing());
+            }
             return;
         }
         String key = spNames.get(spName);
@@ -346,11 +350,18 @@ public class FastSearchActivity extends BaseActivity {
         // 会把主列表重新顶上来，表现成「又回到搜索页、标题变成全部结果 0」
         isFilterMode = true;
 
-        List<Movie.Video> list = resultVods.get(key);
+        refreshFilterList();
+    }
+
+    /** 用最新结果刷新「当前站点」的过滤列表，并同步标题。 */
+    private void refreshFilterList() {
+        if (searchFilterKey == null || searchFilterKey.isEmpty()) return;
+        List<Movie.Video> list = resultVods.get(searchFilterKey);
         // 复制一份：setNewData 会直接持有传入的列表
         searchAdapterFilter.setNewData(list == null ? new ArrayList<>() : new ArrayList<>(list));
         mGridView.setVisibility(View.GONE);
         mGridViewFilter.setVisibility(View.VISIBLE);
+        updateHeaderText(0, 0, streamFilter != null && streamFilter.isProbing());
     }
 
     private void fenci() {
@@ -394,6 +405,13 @@ public class FastSearchActivity extends BaseActivity {
 
     private void updateHeaderText(int playableCount, int totalCount, boolean probing) {
         if (mSearchTitle == null || streamFilter == null) return;
+        if (isFilterMode) {
+            // 过滤态下标题只反映当前站点，避免后台回调把「全部结果 0」盖上去
+            int count = searchAdapterFilter == null || searchAdapterFilter.getData() == null
+                    ? 0 : searchAdapterFilter.getData().size();
+            mSearchTitle.setText(getString(R.string.fs_results_site, count));
+            return;
+        }
         if (streamFilter.isPlayableOnly()) {
             mSearchTitle.setText(probing
                     ? getString(R.string.fs_results_probing, playableCount)
@@ -434,9 +452,14 @@ public class FastSearchActivity extends BaseActivity {
                 searchTitle, SiteQualityStore.quality(), siteElapsed,
                 streamFilter.isPlayableOnly() ? streamFilter : null);
         searchAdapter.setNewData(ranked);
+        if (isFilterMode) {
+            // 过滤态：后台来新结果时只刷新当前站点的列表，主列表和标题都不动
+            refreshFilterList();
+            return;
+        }
         if (!ranked.isEmpty()) {
             showSuccess();
-            if (!isFilterMode) mGridView.setVisibility(View.VISIBLE);
+            mGridView.setVisibility(View.VISIBLE);
         } else if (!streamFilter.isProbing()) {
             showEmpty();
         }

@@ -30,6 +30,7 @@
     <string name="fs_filter_all">All sources</string>
     <string name="fs_results_playable">Playable: %1$d</string>
     <string name="fs_results_probing">Playable: %1$d (checking…)</string>
+    <string name="fs_results_site">This site: %1$d</string>
     <string name="fs_results_all">All results: %1$d</string>
     <string name="fs_no_playable_tip">No direct playable stream verified; switched to all sources</string>
 </resources>
