@@ -115,7 +115,9 @@ public class FastSearchActivity extends BaseActivity {
             if (streamFilter != null) {
                 streamFilter.markSearchCompleted();
             }
-            if (searchAdapter.getData().isEmpty() && (streamFilter == null || !streamFilter.isProbing())) {
+            // 过滤态下在看某个站点的列表，整页的「没找到数据」不该出来
+            if (!isFilterMode && searchAdapter.getData().isEmpty()
+                    && (streamFilter == null || !streamFilter.isProbing())) {
                 showEmpty();
             }
         }
@@ -209,7 +211,7 @@ public class FastSearchActivity extends BaseActivity {
                     updateFilterButton();
                     rebuildDisplayedList();
                     Toast.makeText(FastSearchActivity.this, R.string.fs_no_playable_tip, Toast.LENGTH_SHORT).show();
-                } else if (searchAdapter.getData().isEmpty()) {
+                } else if (!isFilterMode && searchAdapter.getData().isEmpty()) {
                     showEmpty();
                 }
             }
@@ -629,7 +631,8 @@ public class FastSearchActivity extends BaseActivity {
             if (streamFilter != null) {
                 streamFilter.markSearchCompleted();
             }
-            if (searchAdapter.getData().size() <= 0 && (streamFilter == null || !streamFilter.isProbing())) {
+            if (!isFilterMode && searchAdapter.getData().size() <= 0
+                    && (streamFilter == null || !streamFilter.isProbing())) {
                 showEmpty();
             }
             cancel();

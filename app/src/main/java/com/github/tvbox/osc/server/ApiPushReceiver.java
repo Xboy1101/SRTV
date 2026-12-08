@@ -56,6 +56,11 @@ public class ApiPushReceiver {
             default:
                 return;
         }
+        // 关键：清掉配置/直播缓存。
+        // 推送的地址常常和上次相同（就是想刷一次最新列表），LiveRepository 会命中
+        // live_config_<md5>.txt 缓存直接返回旧列表，表现成「推了但没变」。
+        com.github.tvbox.osc.util.ConfigCacheCleaner.clearAll();
+
         try {
             Toast.makeText(App.getInstance(), "已收到手机推送，正在应用…", Toast.LENGTH_SHORT).show();
         } catch (Throwable ignored) {

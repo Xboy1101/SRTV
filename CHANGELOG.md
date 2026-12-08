@@ -1,6 +1,14 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.9（过滤态不再弹「没找到数据」+ 网页推送直播配置即时生效）
+
+- 三处 `showEmpty()` 加 `!isFilterMode` 守卫：`deadlineRunnable`、`onAllFinished`、`searchData` 全部站点返回段。
+  过滤态下在看某个站点的列表，整页的「没找到数据」不该出来。
+- **修复网页推送直播配置不生效**：`ApiPushReceiver` 收到推送只写了 `HawkConfig.LIVE_URL` 就重启，
+  没有清缓存；推送的地址常和上次相同，`LiveRepository` 会命中 `live_config_<md5>.txt` 直接返回旧列表。
+  现在推送后先 `ConfigCacheCleaner.clearAll()` 再重启。
+
 ## v2.2.8（快速搜索过滤态彻底修好）
 
 - 承接 v2.2.7：`isFilterMode` 之后，把过滤态下其它会「抢画面 / 抢标题」的路径一并堵掉。
