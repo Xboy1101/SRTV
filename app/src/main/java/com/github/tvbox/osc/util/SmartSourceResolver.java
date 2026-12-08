@@ -138,7 +138,7 @@ public final class SmartSourceResolver {
         bundle.putString("sourceKey", best.sourceKey);
         bundle.putString("title", best.name != null && !best.name.trim().isEmpty() ? best.name : query);
         bundle.putBoolean("autoPlay", true);
-        SearchResultMerger.putCandidates(bundle, ranked, best);
+        SearchResultMerger.putCandidatesAsync(bundle, ranked, best);
         Intent intent = new Intent(activity, DetailActivity.class);
         intent.putExtras(bundle);
         activity.startActivity(intent);
@@ -391,7 +391,7 @@ public final class SmartSourceResolver {
         List<Movie.Video> ranked = SourceRanker.rank(new ArrayList<>(collected),
                 SearchResultMerger.VIDEO_KEYS, query, SiteQualityStore.quality(), siteElapsed);
         Bundle bundle = new Bundle();
-        SearchResultMerger.putCandidates(bundle, ranked, hit.video);
+        SearchResultMerger.putCandidatesAsync(bundle, ranked, hit.video);
 
         List<VodInfo.VodSeries> seriesList = vodInfo.seriesMap == null ? null : vodInfo.seriesMap.get(vodInfo.playFlag);
         int episodeCount = seriesList == null ? 0 : seriesList.size();

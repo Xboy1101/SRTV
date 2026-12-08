@@ -102,4 +102,26 @@ public final class SearchResultMerger {
         String token = PlaybackCandidates.put(ranked, VIDEO_KEYS, VIDEO_ID, selected);
         if (token != null) bundle.putString(PlaybackCandidates.EXTRA_TOKEN, token);
     }
+
+    /**
+     * 异步版：先占 token 立即放进 bundle，候选列表在后台算好再填入。
+     *
+     * <p>候选计算要逐条跑标题正则（{@link EpisodeMatcher}），搜索结果多时在主线程上很卡，
+     * 点一下要顿半秒才进详情页。这里把计算挪到后台，进页面不等它。
+     */
+    public static void putCandidatesAsync(android.os.Bundle bundle, List<Movie.Video> ranked, Movie.Video selected) {
+        if (bundle == null) return;
+        final String token = PlaybackCandidates.reserveToken();
+        bundle.putString(PlaybackCandidates.EXTRA_TOKEN, token);
+        final List<Movie.Video> snapshot = ranked == null ? new ArrayList<>() : new ArrayList<>(ranked);
+        final Movie.Video picked = selected;
+        new Thread(() -> {
+            try {
+                PlaybackCandidates.fill(token,
+                        PlaybackCandidates.compute(snapshot, VIDEO_KEYS, VIDEO_ID, picked));
+            } catch (Throwable t) {
+                t.printStackTrace();
+            }
+        }, "candidate-compute").start();
+    }
 }

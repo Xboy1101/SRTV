@@ -808,7 +808,7 @@ public class SearchActivity extends BaseActivity {
                 if (pre.matchedFlag != null) bundle.putString(SmartSourceResolver.EXTRA_PREFERRED_FLAG, pre.matchedFlag);
             }
         }
-        SearchResultMerger.putCandidates(bundle, new ArrayList<>(searchAdapter.getData()), video);
+        SearchResultMerger.putCandidatesAsync(bundle, new ArrayList<>(searchAdapter.getData()), video);
         jumpActivity(DetailActivity.class, bundle);
     }
 

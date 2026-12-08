@@ -1,6 +1,16 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.0（点搜索结果不再卡顿：同名候选改后台计算）
+
+- 点搜索结果进详情页时，原来要在主线程逐条跑 `EpisodeMatcher` 标题正则挑「同名的其他站点」，
+  搜索结果多时点一下要顿半秒。
+- `PlaybackCandidates` 拆出 `compute()`（纯计算）、`reserveToken()`（预占 token 放空列表）、
+  `fill()`（后台算好填进去），`put()` 改为内部调用 `compute()`，行为不变。
+- `FastSearchActivity.openDetail()` 改为：先占 token 立即进详情页，候选列表后台算好再填入。
+- 同类路径一并处理，新增 `SearchResultMerger.putCandidatesAsync()` 并在
+  `SearchActivity`、`SmartSourceResolver`（两处）改用它——都是「点结果进详情」的同一段逻辑。
+
 ## v2.2.9（过滤态不再弹「没找到数据」+ 网页推送直播配置即时生效）
 
 - 三处 `showEmpty()` 加 `!isFilterMode` 守卫：`deadlineRunnable`、`onAllFinished`、`searchData` 全部站点返回段。

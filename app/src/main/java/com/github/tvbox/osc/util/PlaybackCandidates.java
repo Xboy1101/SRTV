@@ -35,20 +35,17 @@ public final class PlaybackCandidates {
     private PlaybackCandidates() {
     }
 
-    /**
-     * 从已排好序的搜索结果里挑出与所选影片兼容的其他站点（保持排序），生成 token。
-     * 没有其他兼容站点时返回 null。
-     */
-    public static <T> String put(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected) {
-        return put(ranked, keys, idOf, selected, WorkExclusionStore.get());
+    /** 只算候选列表，不存。供后台线程调用。 */
+    public static <T> List<Candidate> compute(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected) {
+        return compute(ranked, keys, idOf, selected, WorkExclusionStore.get());
     }
 
-    static <T> String put(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected,
-                          WorkExclusionStore exclusionStore) {
-        if (ranked == null || selected == null) return null;
+    static <T> List<Candidate> compute(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected,
+                                       WorkExclusionStore exclusionStore) {
+        if (ranked == null || selected == null) return new ArrayList<>();
         String selectedTitle = keys.title(selected);
         EpisodeMatcher.TitleKey selectedKey = EpisodeMatcher.titleKey(selectedTitle);
-        if (selectedKey.base.isEmpty()) return null;
+        if (selectedKey.base.isEmpty()) return new ArrayList<>();
 
         List<Candidate> allCompatible = new ArrayList<>();
         for (T item : ranked) {
@@ -68,7 +65,7 @@ public final class PlaybackCandidates {
             }
             if (!dup) allCompatible.add(new Candidate(site, itemId, itemTitle));
         }
-        if (allCompatible.isEmpty()) return null;
+        if (allCompatible.isEmpty()) return new ArrayList<>();
 
         List<Candidate> list = allCompatible;
         if (exclusionStore != null) {
@@ -86,18 +83,51 @@ public final class PlaybackCandidates {
                     });
             list = outcome.items;
         }
-        if (list.isEmpty()) return null;
+        return list;
+    }
 
+    /**
+     * 从已排好序的搜索结果里挑出与所选影片兼容的其他站点（保持排序），生成 token。
+     * 没有其他兼容站点时返回 null。
+     */
+    public static <T> String put(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected) {
+        return put(ranked, keys, idOf, selected, WorkExclusionStore.get());
+    }
+
+    static <T> String put(List<T> ranked, SourceRanker.Keys<T> keys, IdOf<T> idOf, T selected,
+                          WorkExclusionStore exclusionStore) {
+        List<Candidate> list = compute(ranked, keys, idOf, selected, exclusionStore);
+        if (list.isEmpty()) return null;
         synchronized (LISTS) {
-            String token = "c" + (++counter);
-            LISTS.put(token, list);
-            Iterator<String> it = LISTS.keySet().iterator();
-            while (LISTS.size() > MAX_LISTS && it.hasNext()) {
-                it.next();
-                it.remove();
-            }
-            return token;
+            return storeLocked(list);
         }
+    }
+
+    /** 预占一个 token（先放空列表），候选列表由后台线程算好后用 fill 填入。 */
+    public static String reserveToken() {
+        synchronized (LISTS) {
+            return storeLocked(new ArrayList<Candidate>());
+        }
+    }
+
+    /** 把后台算好的候选列表填入预占的 token。 */
+    public static void fill(String token, List<Candidate> list) {
+        if (token == null) return;
+        synchronized (LISTS) {
+            LISTS.put(token, list == null ? new ArrayList<Candidate>() : list);
+        }
+    }
+
+    /** 生成 token 并存入列表，顺带淘汰最旧的。调用方需持有 LISTS 锁。 */
+    private static String storeLocked(List<Candidate> list) {
+        String token = "c" + (++counter);
+        LISTS.put(token, list);
+        Iterator<String> it = LISTS.keySet().iterator();
+        while (LISTS.size() > MAX_LISTS && it.hasNext()) {
+            it.next();
+            it.remove();
+        }
+        return token;
     }
 
     public interface IdOf<T> {
