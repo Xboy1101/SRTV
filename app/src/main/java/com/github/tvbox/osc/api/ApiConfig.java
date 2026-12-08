@@ -840,6 +840,11 @@ public class ApiConfig {
     }
 
     public IJKCode getIJKCodec(String name) {
+        // 配置里没带 ijk、或解析失败时列表可能是空的：
+        // 此时返回一个空 IJKCode，IjkmPlayer 那边 option 为 null 会跳过、只用内置默认参数
+        if (ijkCodes == null || ijkCodes.isEmpty()) {
+            return new IJKCode();
+        }
         for (IJKCode code : ijkCodes) {
             if (code.getName().equals(name))
                 return code;

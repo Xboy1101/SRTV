@@ -1,6 +1,11 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.2.6（修复 getIJKCodec 列表为空时越界）
+
+- 配置里没带 `ijk` 段（或解析失败）时 `ijkCodes` 为空，`getIJKCodec()` 原来会 `get(0)` 越界、或对 null 列表遍历空指针。
+- 现在先判空，返回一个空 `IJKCode`；`IjkmPlayer.setOptions()` 里 `option == null` 会跳过，只用内置默认参数，不会崩。
+
 ## v2.2.5（修复启动早期 getRes() 空指针）
 
 - `HomeActivity.getRes()` 原来直接返回静态 `res`，只有首页跑过才会赋值；而配置加载（`ApiConfig.isEmbeddedDefaultApi`）等**启动早期**路径也会调用它，`res` 为 null 时直接空指针闪退——用带数据源的配置时必现。
