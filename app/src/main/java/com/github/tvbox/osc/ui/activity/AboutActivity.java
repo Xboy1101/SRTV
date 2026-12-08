@@ -1,6 +1,8 @@
 package com.github.tvbox.osc.ui.activity;
 
 import android.os.Build;
+
+import java.io.File;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -38,6 +40,14 @@ public class AboutActivity extends BaseActivity {
     protected void init() {
         // 版本号从 BuildConfig 取，避免每次发版手改 strings.xml 造成版本漂移
         TextView version = findViewById(R.id.aboutVersion);
+        // 长按版本号：把最近一次崩溃堆栈显示出来，方便在电视上直接截图反馈
+        version.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                showLastCrash();
+                return true;
+            }
+        });
         version.setText(getString(R.string.about_version, BuildConfig.VERSION_NAME));
         // 播放内核版本：Media3 的版本号运行时读取，避免写死后与实际依赖不一致
         TextView player = findViewById(R.id.aboutPlayer);
@@ -77,5 +87,44 @@ public class AboutActivity extends BaseActivity {
         // ApiDialog 已在回调前把所有字段落库，这里只需重启生效
         dialog.setOnListener(api -> DefaultConfig.restartApp());
         dialog.show();
+    }
+
+    /** 弹出最近一次崩溃日志（没有崩溃过就提示一下）。 */
+    private void showLastCrash() {
+        String text;
+        try {
+            File dir = com.github.tvbox.osc.util.CrashHandler.getCrashDir(this);
+            File[] files = dir.listFiles((d, name) -> name.startsWith("crash_") && name.endsWith(".log"));
+            if (files == null || files.length == 0) {
+                text = "没有崩溃记录。";
+            } else {
+                java.util.Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+                java.io.BufferedReader reader = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new java.io.FileInputStream(files[0]), "UTF-8"));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line).append('\n');
+                    if (sb.length() > 4000) break;
+                }
+                reader.close();
+                text = sb.toString();
+            }
+        } catch (Throwable th) {
+            text = "读取崩溃日志失败：" + th.getMessage();
+        }
+
+        TextView content = new TextView(this);
+        content.setText(text);
+        content.setTextSize(11);
+        content.setTextIsSelectable(true);
+        content.setPadding(24, 16, 24, 16);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(content);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("最近一次崩溃日志（长按版本号可再看）")
+                .setView(scroll)
+                .setPositiveButton("关闭", null)
+                .show();
     }
 }
