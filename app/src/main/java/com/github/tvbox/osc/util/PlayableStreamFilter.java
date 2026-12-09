@@ -59,6 +59,8 @@ public final class PlayableStreamFilter {
 
     private static final int PROBE_THREADS = 4;
     private static final int MAX_PROBES_PER_SEARCH = 36;
+    /** 懒探测批大小：先只探排在最前的这么多，全坏再往下探下一批（B5） */
+    private static final int PROBE_BATCH = 5;
     private static final int EARLY_STOP_FHD_COUNT = 5;
 
     private final Callback callback;
@@ -70,6 +72,24 @@ public final class PlayableStreamFilter {
     private final List<Movie.Video> verifiedItems = new ArrayList<>();
     private final Set<String> seenKeys = new HashSet<>();
     private final ConcurrentHashMap<String, Preloaded> preloadedMap = new ConcurrentHashMap<>();
+
+    /** 待探测候选（每次 submit 合并后重排） */
+    private final List<Movie.Video> pendingProbes = new ArrayList<>();
+    /** 下一批从 pendingProbes 的哪个下标开始 */
+    private int probeCursor = 0;
+    /** submit 时记下的当前查询词，供排序器使用 */
+    private String queryText = null;
+
+    /** 探测优先级：片名匹配度高者优先，其次站点质量分高的 */
+    private final Comparator<Movie.Video> PROBE_ORDER = new Comparator<Movie.Video>() {
+        @Override
+        public int compare(Movie.Video a, Movie.Video b) {
+            int m = Integer.compare(SourceRanker.titleMatch(queryText, b.name),
+                    SourceRanker.titleMatch(queryText, a.name));
+            if (m != 0) return m;
+            return Double.compare(SiteQualityStore.score(b.sourceKey), SiteQualityStore.score(a.sourceKey));
+        }
+    };
 
     private ExecutorService probePool;
     private AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -140,6 +160,9 @@ public final class PlayableStreamFilter {
         verifiedItems.clear();
         seenKeys.clear();
         preloadedMap.clear();
+        pendingProbes.clear();
+        probeCursor = 0;
+        queryText = null;
         searchCompleted = false;
         activeProbes.set(0);
         submittedProbes.set(0);
@@ -175,70 +198,96 @@ public final class PlayableStreamFilter {
             playableAfter = verifiedItems.size();
         }
 
-        // 优先探测片名匹配度高 + 站点质量分高的候选
-        Collections.sort(toProbe, new Comparator<Movie.Video>() {
-            @Override
-            public int compare(Movie.Video a, Movie.Video b) {
-                int m = Integer.compare(SourceRanker.titleMatch(query, b.name), SourceRanker.titleMatch(query, a.name));
-                if (m != 0) return m;
-                return Double.compare(SiteQualityStore.score(b.sourceKey), SiteQualityStore.score(a.sourceKey));
-            }
-        });
-
-        for (final Movie.Video video : toProbe) {
-            if (token.get() || isEarlyStopped()) break;
-            if (submittedProbes.incrementAndGet() > MAX_PROBES_PER_SEARCH) break;
-            activeProbes.incrementAndGet();
-            try {
-                pool.execute(() -> {
-                    try {
-                        if (token.get() || isEarlyStopped()) return;
-                        VodInfo info = SourceFetcher.ensureDetail(video, token);
-                        if (info == null || token.get() || isEarlyStopped()) {
-                            return;
-                        }
-                        StreamProbe.Result res = StreamProbe.probeVod(
-                                info, video.sourceKey, 2, StreamProbe.ProbeMode.LIGHT, null, token);
-                        if (res.isPlayable() && !token.get()) {
-                            preloadedMap.put(itemKey(video), new Preloaded(info, res.matchedFlag, res.quality, res.latencyMs));
-                            if (res.quality != null
-                                    && (res.quality.tier == VideoQuality.Tier.UHD_4K
-                                    || res.quality.tier == VideoQuality.Tier.FHD_1080P)) {
-                                fhdVerifiedCount.incrementAndGet();
-                            }
-                            int pCount;
-                            int tCount;
-                            synchronized (PlayableStreamFilter.this) {
-                                if (token.get()) return;
-                                verifiedItems.add(video);
-                                pCount = verifiedItems.size();
-                                tCount = allItems.size();
-                            }
-                            final int finalP = pCount;
-                            final int finalT = tCount;
-                            mainHandler.post(() -> {
-                                if (token.get() || callback == null) return;
-                                callback.onVerifiedPlayable(video);
-                                callback.onProgressChanged(finalP, finalT, isProbing());
-                            });
-                        }
-                    } finally {
-                        int left = activeProbes.decrementAndGet();
-                        if (left <= 0 && !token.get()) {
-                            checkFinished(token);
-                        }
-                    }
-                });
-            } catch (Throwable rejected) {
-                activeProbes.decrementAndGet();
-            }
+        // 懒探测（B5）：不再把一批候选全探一遍，先按排序只探最前的 PROBE_BATCH 个，
+        // 这一批全坏再探下一批；探测总量仍受 MAX_PROBES_PER_SEARCH 硬上限约束。
+        synchronized (this) {
+            if (cancelled.get() || probePool == null) return;
+            queryText = query;
+            pendingProbes.addAll(toProbe);
+            Collections.sort(pendingProbes, PROBE_ORDER);
         }
+        pumpProbes();
 
         mainHandler.post(() -> {
             if (!token.get() && callback != null) {
                 callback.onProgressChanged(playableAfter, totalAfter, isProbing());
             }
         });
+    }
+
+    /**
+     * 取下一批候选并提交探测。返回 true 表示又提交了新的探测任务。
+     *
+     * <p>规则（B5）：排好序后一次只探 PROBE_BATCH 条；这一批全部跑完且仍无可播结果时，
+     * 才继续探下一批。已经探出可播结果就不再往下探——用户只看得到前几名，剩下的探测只是白花流量。
+     * 探测总量仍受 MAX_PROBES_PER_SEARCH 硬上限约束。
+     */
+    private boolean pumpProbes() {
+        if (cancelled.get() || probePool == null) return false;
+        // 已经有可播结果：停止继续探测
+        if (getPlayableCount() > 0) return false;
+
+        final List<Movie.Video> batch = new ArrayList<>();
+        synchronized (this) {
+            while (probeCursor < pendingProbes.size() && batch.size() < PROBE_BATCH) {
+                if (submittedProbes.get() >= MAX_PROBES_PER_SEARCH) break;
+                batch.add(pendingProbes.get(probeCursor));
+                probeCursor++;
+            }
+        }
+        if (batch.isEmpty()) return false;
+
+        for (final Movie.Video video : batch) {
+            submittedProbes.incrementAndGet();
+            activeProbes.incrementAndGet();
+            try {
+                probePool.execute(() -> runProbe(video, cancelled));
+            } catch (Throwable rejected) {
+                activeProbes.decrementAndGet();
+            }
+        }
+        return true;
+    }
+
+    /** 单条候选的探测任务（原来的内联逻辑，原样搬出来） */
+    private void runProbe(final Movie.Video video, final AtomicBoolean token) {
+        try {
+            if (token.get() || isEarlyStopped()) return;
+            VodInfo info = SourceFetcher.ensureDetail(video, token);
+            if (info == null || token.get() || isEarlyStopped()) {
+                return;
+            }
+            StreamProbe.Result res = StreamProbe.probeVod(
+                    info, video.sourceKey, 2, StreamProbe.ProbeMode.LIGHT, null, token);
+            if (res.isPlayable() && !token.get()) {
+                preloadedMap.put(itemKey(video), new Preloaded(info, res.matchedFlag, res.quality, res.latencyMs));
+                if (res.quality != null
+                        && (res.quality.tier == VideoQuality.Tier.UHD_4K
+                        || res.quality.tier == VideoQuality.Tier.FHD_1080P)) {
+                    fhdVerifiedCount.incrementAndGet();
+                }
+                int pCount;
+                int tCount;
+                synchronized (PlayableStreamFilter.this) {
+                    if (token.get()) return;
+                    verifiedItems.add(video);
+                    pCount = verifiedItems.size();
+                    tCount = allItems.size();
+                }
+                final int finalP = pCount;
+                final int finalT = tCount;
+                mainHandler.post(() -> {
+                    if (token.get() || callback == null) return;
+                    callback.onVerifiedPlayable(video);
+                    callback.onProgressChanged(finalP, finalT, isProbing());
+                });
+            }
+        } finally {
+            int left = activeProbes.decrementAndGet();
+            if (left <= 0 && !token.get()) {
+                checkFinished(token);
+            }
+        }
     }
 
     /** 通知站点搜索阶段已全部返回或超时结束 */
@@ -250,6 +299,8 @@ public final class PlayableStreamFilter {
 
     private void checkFinished(final AtomicBoolean token) {
         if (!searchCompleted || activeProbes.get() > 0 || token.get()) return;
+        // 这一批全坏、队列里还有候选：先续探下一批，别急着报「搜完了」
+        if (pumpProbes()) return;
         final int p = getPlayableCount();
         final int t = getTotalCount();
         mainHandler.post(() -> {
