@@ -1427,10 +1427,16 @@ public class PlayFragment extends BaseLazyFragment {
 
     // ---------------------------------------------------------------- 失败换线 / 换源
 
-    private static final long SNIFF_TIMEOUT_MS = 15 * 1000;
-    private static final long START_WATCHDOG_MS = 15 * 1000;
-    /** 要大于 Spider 详情请求自身的 15 秒超时，避免迟到的失败结果被算到下一个候选头上 */
-    private static final long SITE_DETAIL_TIMEOUT_MS = 20 * 1000;
+    // 失败路径的三个超时。成功路径不看这些值；收紧它们只影响「坏源要拖多久才切换」。
+    private static final long SNIFF_TIMEOUT_MS = 8 * 1000;
+    private static final long START_WATCHDOG_MS = 8 * 1000;
+    /**
+     * 要严格大于详情请求自身的超时，避免迟到的失败结果被算到下一个候选头上。
+     * 详情请求走 OkGoHelper.DEFAULT_MILLISECONDS = 10s（全源码没有 15s 的常量，原注释写 15 秒是旧的），
+     * 所以这里取 12s：比 10s 留 2 秒余量，比原来的 20s 收紧了 40%。
+     * 方案原本写 10s，但那样等于请求超时本身，会踩到上面这条约束，故按代码现状取 12s。
+     */
+    private static final long SITE_DETAIL_TIMEOUT_MS = 12 * 1000;
     /** 稳定播放这么久才算真正成功，之后才清空换线计数，避免“能起播随即报错”的源无限重试 */
     private static final long STABLE_PLAY_MS = 10 * 1000;
     private static final int MSG_STABLE_PLAY = 700;
@@ -1578,18 +1584,29 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private void onStartWatchdog() {
-        // 详情页小窗没有换线链，慢源就让它继续缓冲
-        if (firstFrameRecorded || mVideoView == null || extPlay || !isStandalone() || !isResumed()) return;
+        if (firstFrameRecorded || mVideoView == null || extPlay || !isResumed()) return;
         int state = mVideoView.getCurrentPlayState();
-        if (state == xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING || state == xyz.doikki.videoplayer.player.VideoView.STATE_PREPARED
-                || state == xyz.doikki.videoplayer.player.VideoView.STATE_BUFFERING) {
-            if (tryCompatDowngrade("起播超时")) {
-                return;
-            }
-            // 所有本地兼容档位均已试过：跳过同地址重试，直接进入换线/换源
-            autoRetryCount = 1;
-            errorWithRetry("起播超时", false);
+        if (state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING
+                && state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARED
+                && state != xyz.doikki.videoplayer.player.VideoView.STATE_BUFFERING) {
+            return;
         }
+        if (!isStandalone()) {
+            // 详情页小窗：没有换站链（硬加会改结构），只做「当前站内换一条线路」。
+            // 换不到线路（例如只有一条）就保持原样继续缓冲，行为与改动前一致。
+            if (tryNextLine()) {
+                LOG.i("小窗起播超时，已站内换线");
+            } else {
+                LOG.i("小窗起播超时，当前站已无可换线路");
+            }
+            return;
+        }
+        if (tryCompatDowngrade("起播超时")) {
+            return;
+        }
+        // 所有本地兼容档位均已试过：跳过同地址重试，直接进入换线/换源
+        autoRetryCount = 1;
+        errorWithRetry("起播超时", false);
     }
 
     private static List<String> episodeNames(List<VodInfo.VodSeries> list) {
