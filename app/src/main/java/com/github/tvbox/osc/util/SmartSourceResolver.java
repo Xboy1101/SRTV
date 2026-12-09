@@ -25,6 +25,7 @@ import com.github.tvbox.osc.util.stream.WarmMediaCache;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -60,7 +61,20 @@ public final class SmartSourceResolver {
     private static final int PROBE_THREADS = 4;
     private static final int MAX_CANDIDATES_TO_PROBE = 14;
 
-    private static final ConcurrentHashMap<String, VodInfo> PRELOADED_CACHE = new ConcurrentHashMap<>();
+    /** 预载缓存上限（保持原来的 8 条不变） */
+    private static final int PRELOADED_CACHE_MAX = 8;
+    /**
+     * 预载缓存：按访问顺序的 LRU。
+     * 原来是「一超过 8 条就 clear() 全清」，会把刚启动的详情页正要取的 token 一起清掉；
+     * 现在只淘汰最久未使用的一条，刚 put 进来的那条是最新的，不会被选中淘汰。
+     */
+    private static final LinkedHashMap<String, VodInfo> PRELOADED_CACHE =
+            new LinkedHashMap<String, VodInfo>(PRELOADED_CACHE_MAX + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, VodInfo> eldest) {
+                    return size() > PRELOADED_CACHE_MAX;
+                }
+            };
     private static long preloadSeq = 0;
     private static long probeGroupSeq = 0;
 
@@ -90,15 +104,18 @@ public final class SmartSourceResolver {
 
     public static String putPreloadedVod(VodInfo info) {
         if (info == null) return null;
-        if (PRELOADED_CACHE.size() > 8) PRELOADED_CACHE.clear();
-        String token = "pv" + (++preloadSeq);
-        PRELOADED_CACHE.put(token, info);
-        return token;
+        synchronized (PRELOADED_CACHE) {
+            String token = "pv" + (++preloadSeq);
+            PRELOADED_CACHE.put(token, info);
+            return token;
+        }
     }
 
     public static VodInfo takePreloadedVod(String token) {
         if (token == null) return null;
-        return PRELOADED_CACHE.remove(token);
+        synchronized (PRELOADED_CACHE) {
+            return PRELOADED_CACHE.remove(token);
+        }
     }
 
     /** 兜底：直接打开海报所属站点的详情页（不做搜索，最快） */
