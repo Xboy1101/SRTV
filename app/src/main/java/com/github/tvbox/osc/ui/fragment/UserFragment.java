@@ -624,9 +624,6 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
             return;
         }
         heroBlock.setVisibility(View.VISIBLE);
-        if (getActivity() instanceof HomeActivity) {
-            ((HomeActivity) getActivity()).onHomeContentReady();
-        }
         heroVod = first;
         String featured = getString(R.string.hm_hero_featured);
         if (fromDouban) {

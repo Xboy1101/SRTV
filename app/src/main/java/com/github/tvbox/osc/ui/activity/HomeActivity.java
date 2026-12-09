@@ -155,7 +155,7 @@ public class HomeActivity extends BaseActivity {
     protected void init() {
         // takagen99: Added to allow read string
         res = getResources();
-        startSplash();
+        schedulePostLaunch();
 
         EventBus.getDefault().register(this);
         // 本地代理服务只监听 127.0.0.1，供片源代理 / m3u8 去广告等内部使用，局域网设备连不进来
@@ -1129,60 +1129,19 @@ public class HomeActivity extends BaseActivity {
     }
 
     /** 每个进程只播一次；从后台回来、重建首页不再播 */
-    private static boolean splashPlayed = false;
-    // 缩短开屏等待：最短 0.9 秒、兜底 2.5 秒（原 2.4s / 5.3s）
-    private static final long SPLASH_MIN_MS = 900;
-    private static final long SPLASH_MAX_MS = 2500;
-    private View splashOverlay;
-    private long splashStartAt = 0;
-    private boolean splashContentReady = false;
-    private final Runnable splashDismiss = this::dismissSplash;
-
-    private void startSplash() {
-        splashOverlay = findViewById(R.id.splashOverlay);
-        if (splashOverlay == null) return;
-        if (splashPlayed) {
-            splashOverlay.setVisibility(View.GONE);
-            UpdateManager.checkOnHome(this);
-            return;
-        }
-        splashPlayed = true;
-        splashStartAt = android.os.SystemClock.elapsedRealtime();
-        View mark = findViewById(R.id.splashMark);
-        View name = findViewById(R.id.splashName);
-        // 图标旋转一圈出场（由小到大、由淡到实），随后字标从下往上升起
-        mark.setRotation(-360f);
-        mark.setScaleX(0.4f);
-        mark.setScaleY(0.4f);
-        mark.animate().alpha(1f).rotation(0f).scaleX(1f).scaleY(1f).setDuration(560)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
-        name.setTranslationY(getResources().getDimension(R.dimen.vs_40));
-        name.animate().alpha(1f).translationY(0f).setStartDelay(320).setDuration(460)
-                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.4f)).start();
-        // 兜底：数据迟迟不来也最多停留 5.3 秒
-        splashOverlay.postDelayed(splashDismiss, SPLASH_MAX_MS);
-    }
-
-    /** 首页今日精选已有内容时由 UserFragment 调用：动画放满最短时长后立即淡出 */
-    public void onHomeContentReady() {
-        if (splashContentReady || splashOverlay == null || splashOverlay.getVisibility() != View.VISIBLE) return;
-        splashContentReady = true;
-        long wait = SPLASH_MIN_MS - (android.os.SystemClock.elapsedRealtime() - splashStartAt);
-        splashOverlay.removeCallbacks(splashDismiss);
-        splashOverlay.postDelayed(splashDismiss, Math.max(0, wait));
-    }
-
-    private void dismissSplash() {
-        if (splashOverlay == null || splashOverlay.getVisibility() != View.VISIBLE) return;
-        splashOverlay.removeCallbacks(splashDismiss);
-        splashOverlay.animate().alpha(0f).setDuration(220).withEndAction(() -> {
-            splashOverlay.setVisibility(View.GONE);
-            // 遥控器设备：开屏结束后把焦点交给今日精选
+    /**
+     * 开屏动画已删除（用户 2026-12-09 要求）。
+     * 原来这里盖一层 splashOverlay、播旋转+上浮动画、最短 0.9s / 最长 2.5s 后淡出。
+     * 现在首页直接显示，只保留动画结束后原本要做的两件事：
+     * 焦点交给今日精选、检查一次应用内更新。
+     */
+    private void schedulePostLaunch() {
+        getWindow().getDecorView().postDelayed(() -> {
+            if (isFinishing()) return;
             if (getCurrentFocus() == null) focusContent();
             UpdateManager.checkOnHome(this);
-        }).start();
+        }, 300);
     }
-
 
     /** @return 实际生效的收起程度（焦点在顶栏时会被强制为 0） */
     public float setTopBarProgress(float progress) {
@@ -1271,10 +1230,6 @@ public class HomeActivity extends BaseActivity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        // 开屏动画期间吞掉按键，避免焦点在看不见的首页上乱跑
-        if (splashOverlay != null && splashOverlay.getVisibility() == View.VISIBLE) {
-            return true;
-        }
         if (topHide < 0)
             return false;
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
