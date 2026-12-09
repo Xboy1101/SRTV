@@ -210,13 +210,15 @@ def make_icon(path):
     print("wrote", path)
 
 
-def make_banner_bg(path):
+def make_banner_bg(path, with_mark=True):
+    """with_mark=False 时不画左侧的星芒记号，留给真实应用图标合成用。"""
     s = Scene(1280, 720, seed=2027)
     s.band = (-60, 700, 1340, 90, 96)
     s.add_starfield(420, s.band)
-    s.add_sparkle(318, 360, 132, SPARK, glow=1.2)
-    s.add_sparkle(196, 502, 34, ACCENT, glow=0.85)
-    s.add_sparkle(452, 210, 24, ACCENT, glow=0.75)
+    if with_mark:
+        s.add_sparkle(318, 360, 132, SPARK, glow=1.2)
+        s.add_sparkle(196, 502, 34, ACCENT, glow=0.85)
+        s.add_sparkle(452, 210, 24, ACCENT, glow=0.75)
     rows = s.render()
     write_png(path, 1280, 720, rows)
     print("wrote", path)
