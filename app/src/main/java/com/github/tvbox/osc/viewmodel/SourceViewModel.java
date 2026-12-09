@@ -1406,6 +1406,7 @@ public class SourceViewModel extends ViewModel {
                 thunderLoop:
                 for (int idx=0;idx<video.urlBean.infoList.size();idx++) {
                     Movie.Video.UrlBean.UrlInfo urlInfo = video.urlBean.infoList.get(idx);
+                    if (urlInfo == null || urlInfo.beanList == null) continue;
                     for (Movie.Video.UrlBean.UrlInfo.InfoBean infoBean : urlInfo.beanList) {
                         if(Thunder.isSupportUrl(infoBean.url)){
                             hasThunder=true;
@@ -1421,7 +1422,18 @@ public class SourceViewModel extends ViewModel {
                             if (code >= 0) {
                                 LOG.i(info);
                             } else {
-                                video.urlBean.infoList.get(0).beanList.get(0).name = info;
+                                // 磁力详情可能返回空列表：取下标前先判空，避免越界崩溃。
+                                // 走既有失败分支的处理方式：拿不到首条就不写错误文案，直接返回。
+                                if (video.urlBean.infoList == null || video.urlBean.infoList.isEmpty()) {
+                                    LOG.i("checkThunder: infoList 为空，跳过错误文案");
+                                    return;
+                                }
+                                Movie.Video.UrlBean.UrlInfo head = video.urlBean.infoList.get(0);
+                                if (head == null || head.beanList == null || head.beanList.isEmpty()) {
+                                    LOG.i("checkThunder: beanList 为空，跳过错误文案");
+                                    return;
+                                }
+                                head.beanList.get(0).name = info;
                                 detailResult.postValue(data);
                             }
                         }
@@ -1430,6 +1442,7 @@ public class SourceViewModel extends ViewModel {
                         public void list(Map<Integer, String> urlMap) {
                             for (int key : urlMap.keySet()) {
                                 String playList=urlMap.get(key);
+                                if (key < 0 || key >= video.urlBean.infoList.size()) continue;
                                 video.urlBean.infoList.get(key).urls = playList;
                                 String[] str = playList.split("#");
                                 List<Movie.Video.UrlBean.UrlInfo.InfoBean> infoBeanList = new ArrayList<>();
