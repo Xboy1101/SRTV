@@ -115,6 +115,49 @@ public final class EpisodeMatcher {
     }
 
     /** 规范化作品标题，提取基础片名、季号、配音与年番区间。 */
+    // ---------------------------------------------------------------- 搜索级缓存
+    // titleKey 每次要跑 1 次 NFKC + 约 6 个正则，titleMatchScore 还要再算 2 次 titleKey
+    // 加 2 次 normalizeLettersDigits。排序比较器每比较一次就是 4 次 titleKey，一次搜索里
+    // 同一批标题会被反复算几十上百遍。
+    //
+    // 缓存作用域：一次搜索。search() 里调 resetSearchCaches() 丢弃上一轮，不做成全局常驻
+    // （标题集合每次搜索都不同，常驻只会越涨越大）。另有上限兜底，防异常调用下无界增长。
+    private static final java.util.concurrent.ConcurrentHashMap<String, TitleKey> KEY_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Integer> SCORE_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final int KEY_CACHE_MAX = 4096;
+    private static final int SCORE_CACHE_MAX = 8192;
+
+    /** 每次搜索开始时调用：丢弃上一轮搜索的缓存。 */
+    public static void resetSearchCaches() {
+        KEY_CACHE.clear();
+        SCORE_CACHE.clear();
+    }
+
+    /** titleKey 的带缓存版本，语义与 titleKey 完全一致。 */
+    public static TitleKey titleKeyCached(String rawTitle) {
+        if (rawTitle == null) return titleKey(null);
+        TitleKey cached = KEY_CACHE.get(rawTitle);
+        if (cached != null) return cached;
+        TitleKey value = titleKey(rawTitle);
+        if (KEY_CACHE.size() >= KEY_CACHE_MAX) KEY_CACHE.clear();
+        KEY_CACHE.put(rawTitle, value);
+        return value;
+    }
+
+    /** titleMatchScore 的带缓存版本，语义与 titleMatchScore 完全一致。 */
+    public static int titleMatchScoreCached(String query, String candidateTitle) {
+        if (query == null || candidateTitle == null) return 0;
+        String key = query + "\u0000" + candidateTitle;
+        Integer cached = SCORE_CACHE.get(key);
+        if (cached != null) return cached;
+        int value = titleMatchScore(query, candidateTitle);
+        if (SCORE_CACHE.size() >= SCORE_CACHE_MAX) SCORE_CACHE.clear();
+        SCORE_CACHE.put(key, value);
+        return value;
+    }
+
     public static TitleKey titleKey(String rawTitle) {
         if (rawTitle == null) {
             return new TitleKey("", "", 0, false, false, null);
@@ -233,8 +276,8 @@ public final class EpisodeMatcher {
         if (query == null || candidateTitle == null) return false;
         String trimmedQuery = query.trim();
         if (trimmedQuery.isEmpty()) return true;
-        TitleKey qk = titleKey(trimmedQuery);
-        TitleKey ck = titleKey(candidateTitle);
+        TitleKey qk = titleKeyCached(trimmedQuery);
+        TitleKey ck = titleKeyCached(candidateTitle);
         if (qk.base.isEmpty() || ck.base.isEmpty()) {
             String qNorm = normalizeLettersDigits(trimmedQuery);
             String cNorm = normalizeLettersDigits(candidateTitle);

@@ -52,7 +52,8 @@ public final class SourceRanker {
 
     /** 片名匹配度：2=完全一致（同季），1=包含/兼容，0=其他或串季 */
     public static int titleMatch(String query, String title) {
-        return EpisodeMatcher.titleMatchScore(query, title);
+        // 走搜索级缓存：比较器每比较一次原本要算 4 次 titleKey
+        return EpisodeMatcher.titleMatchScoreCached(query, title);
     }
 
     /** 按半衰期计算的时间衰减系数 */

@@ -830,6 +830,8 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void search(String title) {
+        // 新一次搜索：丢弃上一轮缓存的 titleKey / 匹配分
+        EpisodeMatcher.resetSearchCaches();
         cancel();
         showLoading();
         this.searchTitle = title;
