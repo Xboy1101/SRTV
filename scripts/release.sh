@@ -132,7 +132,12 @@ if prev and prev.group(1) != version:
                "版本 <b>%s</b>（versionCode %s）" % (version, code), s)
     s = re.sub(r"大小 <b>[\d,]+ 字节</b>", "大小 <b>{:,} 字节</b>".format(int(size)), s)
     s = re.sub(r"[0-9a-f]{64}", sha, s, count=1)
-    s = s.replace("<h2>更新记录</h2>\n", "<h2>更新记录</h2>\n    <b>v%s</b> %s<br>\n" % (version, note), 1)
+    marker = "<!-- NEW-ENTRY -->"
+    if marker in s:
+        s = s.replace(marker, marker + "\n    <b>v%s</b> %s<br>" % (version, note), 1)
+    else:
+        s = s.replace("<h2>更新记录</h2>\n",
+                      "<h2>更新记录</h2>\n    <b>v%s</b> %s<br>\n" % (version, note), 1)
     open(p, "w", encoding="utf-8").write(s)
     print("    已更新为 v%s" % version)
 else:
