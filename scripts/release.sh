@@ -158,7 +158,22 @@ $NOTE"
 else
   warn "没有需要提交的改动"
 fi
-git push origin main >/dev/null 2>&1 && ok "已推送 main" || warn "推送失败（检查凭据）"
+# 推送：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
+push_ok=0
+push_log=$(mktemp)
+for attempt in 1 2 3; do
+  if git push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git -c http.version=HTTP/1.1 push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  [ "$attempt" -lt 3 ] && sleep 5
+done
+if [ "$push_ok" = 1 ]; then
+  ok "已推送 main"
+else
+  warn "推送失败，最后一次错误："
+  tail -5 "$push_log" | sed 's/^/    /'
+  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push origin main 即可；凭据失效才需要换 token"
+fi
+rm -f "$push_log"
 
 # ---------------------------------------------------------------- 5. GitHub Release
 if [ -n "$TOKEN" ]; then
