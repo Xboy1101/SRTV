@@ -33,6 +33,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 
 public class JsSpider extends Spider {
@@ -64,12 +66,27 @@ public class JsSpider extends Spider {
         return executor.submit(callable);
     }
 
+    /**
+     * 单次 JS 调用的等待上限。取值沿用 SourceFetcher 的网络超时量级
+     * （连接 2800ms + 读 3800ms = 6600ms），不另造一个数。
+     * 原来两处 .get() 都没有超时：挂死的 JS 站会永久占住线程池里的一个线程。
+     */
+    private static final long JS_CALL_TIMEOUT_MS = 2800 + 3800;
+
     private Object call(String func, Object... args) {
-//        return executor.submit((FunCall.call(jsObject, func, args))).get();
         try {
-            return submit(() -> Async.run(jsObject, func, args).get()).get();  // 等待 executor 线程完成 JS 调用
+            // 两处等待都加超时：内层等 JS 返回值，外层等 executor 线程把结果交出来
+            final Future<Object> pending = Async.run(jsObject, func, args);
+            return submit(() -> pending.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+                    .get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException te) {
+            LOG.i("JS 调用超时（" + JS_CALL_TIMEOUT_MS + "ms），跳过本次调用：" + func);
+            return null;
         } catch (InterruptedException | ExecutionException e) {
             LOG.i("Executor 提交或等待失败"+ e);
+            return null;
+        } catch (Exception e) {
+            LOG.i("JS 调用异常：" + e);
             return null;
         }
     }

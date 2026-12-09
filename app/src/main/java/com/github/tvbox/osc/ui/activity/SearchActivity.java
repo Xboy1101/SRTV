@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.text.Editable;
 import android.text.TextUtils;
@@ -54,6 +56,7 @@ import com.github.tvbox.osc.ui.tv.widget.CustomEditText;
 import com.github.tvbox.osc.ui.tv.widget.SearchKeyboard;
 import com.github.tvbox.osc.util.ContentSafetyFilter;
 import com.github.tvbox.osc.util.EpisodeMatcher;
+import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.util.FastClickCheckUtil;
 import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.PlayableStreamFilter;
@@ -829,6 +832,24 @@ public class SearchActivity extends BaseActivity {
         updateSearchFilterHeader(streamFilter.getPlayableCount(), streamFilter.getTotalCount(), streamFilter.isProbing());
     }
 
+    /** 与 FastSearchActivity 一致的搜索截止：到时丢弃未开始的任务，不再无限等 */
+    private static final long SEARCH_DEADLINE_MS = 12000;
+    private final Handler deadlineHandler = new Handler(Looper.getMainLooper());
+    private final Runnable deadlineRunnable = new Runnable() {
+        @Override
+        public void run() {
+            LOG.i("搜索截止（" + SEARCH_DEADLINE_MS + "ms）：丢弃未开始的任务");
+            try {
+                sourceViewModel.shutdownNow();
+            } catch (Throwable ignored) {
+            }
+            SiteQualityStore.flush();
+            if (streamFilter != null) {
+                streamFilter.markSearchCompleted();
+            }
+        }
+    };
+
     private void search(String title) {
         // 新一次搜索：先把上一轮节流中的质量记录落盘，再丢弃上一轮标题缓存
         SiteQualityStore.flush();
@@ -847,6 +868,8 @@ public class SearchActivity extends BaseActivity {
         }
         refreshSearchHistory(title);
         searchResult();
+        deadlineHandler.removeCallbacks(deadlineRunnable);
+        deadlineHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
     }
 
     private AtomicInteger allRunCount = new AtomicInteger(0);
@@ -950,6 +973,7 @@ public class SearchActivity extends BaseActivity {
 
     private void cancel() {
         OkGo.getInstance().cancelTag("search");
+        deadlineHandler.removeCallbacks(deadlineRunnable);
     }
 
     @Override
