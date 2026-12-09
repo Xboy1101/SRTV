@@ -93,13 +93,16 @@ public class SourceViewModel extends ViewModel {
     private ExecutorService searchExecutorService;
     public Gson gson;
 
+    /** 与 FastSearchActivity.SEARCH_POOL_SIZE 保持一致（SearchActivity 走这个池） */
+    private static final int SEARCH_POOL_SIZE = 12;
+
     public void initExecutor() {
         if (searchExecutorService != null) {
             searchExecutorService.shutdownNow();
             searchExecutorService = null;
             JsLoader.stopAll();
         }
-        searchExecutorService = Executors.newFixedThreadPool(5);
+        searchExecutorService = Executors.newFixedThreadPool(SEARCH_POOL_SIZE);
     }
 
     public void execute(Runnable runnable) {

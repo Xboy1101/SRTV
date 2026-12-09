@@ -95,6 +95,13 @@ public class FastSearchActivity extends BaseActivity {
     // 结果排序：先缓冲 1.2 秒再按可播性排序刷新，避免结果边到边跳；总等待最多 12 秒
     private static final long FLUSH_DELAY_MS = 1200;
     private static final long SEARCH_DEADLINE_MS = 12000;
+
+    /**
+     * 搜索线程池大小。原来写死 5：121 个站 × 2 个查询挤 5 个线程，
+     * 一个慢站能占住线程 10s，12 秒截止时大量任务还没开始就被 shutdownNow 丢掉。
+     * 10–16 之间取值，12 是折中；不要再往上加，弱网下并发 socket 变多会反噬。
+     */
+    private static final int SEARCH_POOL_SIZE = 12;
     private final List<Movie.Video> pendingVods = new ArrayList<>();
     private final HashMap<String, Long> siteElapsed = new HashMap<>();
     private final Handler rankHandler = new Handler(Looper.getMainLooper());
@@ -164,7 +171,7 @@ public class FastSearchActivity extends BaseActivity {
     protected void onResume() {
         super.onResume();
         if (pauseRunnable != null && pauseRunnable.size() > 0) {
-            searchExecutorService = Executors.newFixedThreadPool(5);
+            searchExecutorService = Executors.newFixedThreadPool(SEARCH_POOL_SIZE);
             allRunCount.set(pauseRunnable.size());
             for (Runnable runnable : pauseRunnable) {
                 searchExecutorService.execute(runnable);
@@ -534,7 +541,7 @@ public class FastSearchActivity extends BaseActivity {
             searchAdapterFilter.setNewData(new ArrayList<>());
             allRunCount.set(0);
         }
-        searchExecutorService = Executors.newFixedThreadPool(5);
+        searchExecutorService = Executors.newFixedThreadPool(SEARCH_POOL_SIZE);
         List<SourceBean> searchRequestList = new ArrayList<>();
         searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
         // 优先派发高分非熔断站点，让最快可播源第一时间返回并验证通过
@@ -558,20 +565,28 @@ public class FastSearchActivity extends BaseActivity {
         }
         List<String> queries = EpisodeMatcher.buildSearchQueries(searchTitle);
         if (queries.isEmpty()) queries.add(searchTitle);
-        allRunCount.set(siteKey.size() * queries.size());
+        // 同一个站点 + 同一个查询只入池一次：重复任务只会挤占线程，不会带来新结果
+        final ArrayList<String[]> tasks = new ArrayList<>();
+        final java.util.HashSet<String> queued = new java.util.HashSet<>();
         for (final String q : queries) {
             for (final String key : siteKey) {
-                searchExecutorService.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            sourceViewModel.getSearch(key, q);
-                        } catch (Exception e) {
-
-                        }
-                    }
-                });
+                if (queued.add(key + "\u0000" + q)) {
+                    tasks.add(new String[]{key, q});
+                }
             }
+        }
+        allRunCount.set(tasks.size());
+        for (final String[] task : tasks) {
+            searchExecutorService.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        sourceViewModel.getSearch(task[0], task[1]);
+                    } catch (Exception e) {
+
+                    }
+                }
+            });
         }
     }
 
