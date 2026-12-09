@@ -168,7 +168,9 @@ for attempt in 1 2 3; do
 done
 if [ "$push_ok" = 1 ]; then
   ok "已推送 main"
+  PUSHED=1
 else
+  PUSHED=0
   warn "推送失败，最后一次错误："
   tail -5 "$push_log" | sed 's/^/    /'
   warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push origin main 即可；凭据失效才需要换 token"
@@ -176,7 +178,11 @@ fi
 rm -f "$push_log"
 
 # ---------------------------------------------------------------- 5. GitHub Release
-if [ -n "$TOKEN" ]; then
+if [ "${PUSHED:-1}" != 1 ]; then
+  # 代码没推上去就建 Release，tag 会落在远端当时还停着的旧 HEAD 上（v2.3.4 踩过：tag 指到了 v2.3.3 的提交）
+  warn "代码未推送成功，跳过创建 GitHub Release（否则 tag 会指向旧提交）"
+  warn "补推后手动执行：./scripts/release.sh --skip-build  或在 GitHub 上手工建 Release"
+elif [ -n "$TOKEN" ]; then
   say "创建 GitHub Release v$VERSION"
   python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" <<'PY'
 import json, os, sys, urllib.parse, urllib.request, urllib.error
