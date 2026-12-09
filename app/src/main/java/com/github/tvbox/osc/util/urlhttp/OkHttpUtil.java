@@ -156,10 +156,16 @@ public class OkHttpUtil {
     public static String getRedirectLocation(Map<String, List<String>> headers) {
         if (headers == null)
             return null;
-        if (headers.containsKey("location"))
-            return headers.get("location").get(0);
-        if (headers.containsKey("Location"))
-            return headers.get("Location").get(0);
-        return null;
+        // 无重定向 / 重定向头为空列表时按「无重定向」处理（返回 null，沿用本函数既有约定），
+        // 原来直接 .get(0) 会越界崩溃
+        String v = firstHeader(headers, "location");
+        if (v == null) v = firstHeader(headers, "Location");
+        return v;
+    }
+
+    private static String firstHeader(Map<String, List<String>> headers, String name) {
+        List<String> values = headers.get(name);
+        if (values == null || values.isEmpty()) return null;
+        return values.get(0);
     }
 }
