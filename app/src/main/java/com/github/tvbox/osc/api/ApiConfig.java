@@ -447,9 +447,13 @@ public class ApiConfig {
         SourceBean firstSite = null;
         SourceBean defaultMovieSite = null;
         JsonArray sites = infoJson.has("video") ? infoJson.getAsJsonObject("video").getAsJsonArray("sites") : infoJson.get("sites").getAsJsonArray();
+        int siteSkipped = 0;
+        java.util.List<String> siteSkippedKeys = new java.util.ArrayList<>();
         for (JsonElement opt : sites) {
-            JsonObject obj = (JsonObject) opt;
+            // 逐条隔离：一条坏站（缺 key/type、字段类型不对）不能让整份配置解析失败
             SourceBean sb = new SourceBean();
+            try {
+            JsonObject obj = (JsonObject) opt;
             String siteKey = obj.get("key").getAsString().trim();
             sb.setKey(siteKey);
             sb.setName(obj.has("name")?obj.get("name").getAsString().trim():siteKey);
@@ -479,6 +483,23 @@ public class ApiConfig {
             if (defaultMovieSite == null && sb.getHide() == 0 && "电影天堂".equals(sb.getName()))
                 defaultMovieSite = sb;
             sourceBeanList.put(siteKey, sb);
+            } catch (Throwable badSite) {
+                // 只跳过这一个站，继续解析剩下的；日志留 key 和原因便于排查
+                siteSkipped++;
+                String badKey = "";
+                try {
+                    if (opt != null && opt.isJsonObject() && opt.getAsJsonObject().has("key")) {
+                        badKey = opt.getAsJsonObject().get("key").getAsString();
+                    }
+                } catch (Throwable ignored) {
+                }
+                siteSkippedKeys.add(badKey == null || badKey.isEmpty() ? "<无 key>" : badKey);
+                LOG.e("parseJson: 跳过坏站点 key=" + badKey + " 原因=" + badSite);
+            }
+        }
+        if (siteSkipped > 0) {
+            LOG.e("parseJson: 共 " + sites.size() + " 个站点，跳过 " + siteSkipped
+                    + " 个坏站点：" + siteSkippedKeys);
         }
         if (sourceBeanList != null && sourceBeanList.size() > 0) {
             String home = Hawk.get(HawkConfig.HOME_API, "");
