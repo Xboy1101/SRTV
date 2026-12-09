@@ -13,6 +13,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+
 /**
  * 本机站点 / 线路播放质量统计与分级熔断记录，只保存在本机 Hawk（键 site_quality），不上传。
  *
@@ -127,14 +131,14 @@ public final class SiteQualityStore {
         if (key == null) return;
         Stat st = touch(key);
         applySuccess(st, 1.0, firstFrameMs);
-        save();
+        scheduleSave();
     }
 
     public static synchronized void recordFailure(String key) {
         if (key == null) return;
         Stat st = touch(key);
         applyFailure(st, 1.0, System.currentTimeMillis());
-        save();
+        scheduleSave();
     }
 
     /** 搜索/详情请求失败：记录搜索连败并施加温和短冷却（5m / 30m），不触发播放长熔断。 */
@@ -142,7 +146,7 @@ public final class SiteQualityStore {
         if (key == null) return;
         Stat st = touch(key);
         applySearchFailure(st, System.currentTimeMillis());
-        save();
+        scheduleSave();
     }
 
     /** 搜索成功：立即清零搜索连败与短冷却。 */
@@ -153,7 +157,7 @@ public final class SiteQualityStore {
         if (st.sf != 0 || st.searchCoolUntil != 0) {
             st.sf = 0;
             st.searchCoolUntil = 0;
-            save();
+            scheduleSave();
         }
     }
 
@@ -168,7 +172,7 @@ public final class SiteQualityStore {
         Stat st = touch(key);
         applySuccess(st, 0.5, latencyMs);
         applyQuality(st, quality);
-        save();
+        scheduleSave();
     }
 
     /** 主动探测失败：推进连续失败计数，达到阈值触发阶梯冷却 */
@@ -176,7 +180,7 @@ public final class SiteQualityStore {
         if (key == null) return;
         Stat st = touch(key);
         applyFailure(st, 0.5, System.currentTimeMillis());
-        save();
+        scheduleSave();
     }
 
     /** 单作品会话内临时靠后（10 分钟），避免单部片的慢源反复抢跑。 */
@@ -278,6 +282,40 @@ public final class SiteQualityStore {
         }
         cache = map == null ? new HashMap<String, Stat>() : map;
         return cache;
+    }
+
+    // ---------------------------------------------------------------- 落盘节流
+    // 原来每个 record* 都直接 save()：一次搜索可达上百次「全量 toJson + Hawk.put」，
+    // 而且 record* 是 synchronized，会把这些回调串行化。
+    // 现在 record* 只改内存，落盘按 500ms 尾随节流，搜索结束时再强制 flush 一次（先到为准）。
+    // 已知取舍：节流窗口内进程被杀，最后一小段记录会丢——质量统计不是关键数据，可以接受。
+    private static final long SAVE_THROTTLE_MS = 500;
+    private static final Handler SAVE_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Runnable SAVE_TASK = new Runnable() {
+        @Override
+        public void run() {
+            flush();
+        }
+    };
+    private static long lastSaveAt = 0L;
+
+    /** 记一次之后调用：距上次落盘不足 500ms 就排到窗口末尾，否则立刻落盘。 */
+    private static void scheduleSave() {
+        long now = SystemClock.uptimeMillis();
+        long wait = SAVE_THROTTLE_MS - (now - lastSaveAt);
+        if (wait <= 0) {
+            flush();
+        } else {
+            SAVE_HANDLER.removeCallbacks(SAVE_TASK);
+            SAVE_HANDLER.postDelayed(SAVE_TASK, wait);
+        }
+    }
+
+    /** 立即落盘（搜索结束时调用），并取消已排队的节流任务。 */
+    public static synchronized void flush() {
+        SAVE_HANDLER.removeCallbacks(SAVE_TASK);
+        lastSaveAt = SystemClock.uptimeMillis();
+        save();
     }
 
     private static void save() {

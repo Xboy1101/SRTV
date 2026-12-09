@@ -830,7 +830,8 @@ public class SearchActivity extends BaseActivity {
     }
 
     private void search(String title) {
-        // 新一次搜索：丢弃上一轮缓存的 titleKey / 匹配分
+        // 新一次搜索：先把上一轮节流中的质量记录落盘，再丢弃上一轮标题缓存
+        SiteQualityStore.flush();
         EpisodeMatcher.resetSearchCaches();
         cancel();
         showLoading();

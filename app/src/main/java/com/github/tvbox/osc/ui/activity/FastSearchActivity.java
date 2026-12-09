@@ -120,6 +120,8 @@ public class FastSearchActivity extends BaseActivity {
         public void run() {
             searchDeadlineReached = true;
             flushPending();
+            // 搜索结束：把节流中的站点质量记录强制落盘一次
+            SiteQualityStore.flush();
             if (streamFilter != null) {
                 streamFilter.markSearchCompleted();
             }
