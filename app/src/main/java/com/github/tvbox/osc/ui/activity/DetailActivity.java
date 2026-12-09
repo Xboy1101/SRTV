@@ -672,17 +672,11 @@ public class DetailActivity extends BaseActivity {
             if (candidateToken != null) bundle.putString(PlaybackCandidates.EXTRA_TOKEN, candidateToken);
             if (showPreview) {
                 if (previewVodInfo == null) {
-                    try {
-                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        ObjectOutputStream oos = new ObjectOutputStream(bos);
-                        oos.writeObject(vodInfo);
-                        oos.flush();
-                        oos.close();
-                        ObjectInputStream ois = new ObjectInputStream(new ByteArrayInputStream(bos.toByteArray()));
-                        previewVodInfo = (VodInfo) ois.readObject();
-                    } catch (Exception e) {
-                        e.printStackTrace();
-                    }
+                    // 原来这里用 ObjectOutputStream/ObjectInputStream 把整个 VodInfo 深拷贝一次，
+                    // 紧接着下面又把 7 个字段换回 vodInfo 的引用（含最大的 seriesMap），
+                    // 等于白做一次序列化。改成逐字段复制：语义相同（独立对象、内容一致、
+                    // seriesMap 仍是共享引用），但不再走序列化。
+                    previewVodInfo = copyVodInfo(vodInfo);
                 }
                 if (previewVodInfo != null) {
                     previewVodInfo.playerCfg = vodInfo.playerCfg;
@@ -736,9 +730,10 @@ public class DetailActivity extends BaseActivity {
             int listSize = list.size();
             int w = 1;
             for (int i = 0; i < listSize; ++i) {
-                String name = list.get(i).name;
-                if (w < (int) pFont.measureText(name)) {
-                    w = (int) pFont.measureText(name);
+                // 每个名字只量一次：原来 if 里量一次、赋值时又量一次
+                int textWidth = (int) pFont.measureText(list.get(i).name);
+                if (w < textWidth) {
+                    w = textWidth;
                 }
             }
             w += 32;
@@ -1027,13 +1022,62 @@ public class DetailActivity extends BaseActivity {
         }
     }
 
+    /**
+     * 收藏状态：Room 读移到后台线程，读完再回主线程更新图标。
+     * 回调前校验 sourceKey / vodId 没被切换过，避免慢查询回来覆盖了另一部片的状态。
+     */
+    private void updateCollectState() {
+        final String key = sourceKey;
+        final String vid = vodId;
+        if (key == null || vid == null) return;
+        new Thread(() -> {
+            final boolean collected = RoomDataManger.isVodCollect(key, vid);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                if (!TextUtils.equals(key, sourceKey) || !TextUtils.equals(vid, vodId)) return;
+                tvCollect.setText(getString(collected ? R.string.det_fav_star : R.string.det_fav_unstar));
+            });
+        }, "detail-collect-state").start();
+    }
+
+    /** 逐字段复制 VodInfo：替代原来的 ObjectOutputStream 序列化往返（语义一致，不走序列化）。 */
+    private static VodInfo copyVodInfo(VodInfo src) {
+        if (src == null) return null;
+        VodInfo dst = new VodInfo();
+        dst.last = src.last;
+        dst.id = src.id;
+        dst.tid = src.tid;
+        dst.name = src.name;
+        dst.type = src.type;
+        dst.dt = src.dt;
+        dst.pic = src.pic;
+        dst.lang = src.lang;
+        dst.area = src.area;
+        dst.year = src.year;
+        dst.state = src.state;
+        dst.note = src.note;
+        dst.actor = src.actor;
+        dst.director = src.director;
+        dst.seriesFlags = src.seriesFlags;
+        dst.seriesMap = src.seriesMap;
+        dst.des = src.des;
+        dst.playFlag = src.playFlag;
+        dst.playIndex = src.playIndex;
+        dst.playGroup = src.playGroup;
+        dst.playGroupCount = src.playGroupCount;
+        dst.playNote = src.playNote;
+        dst.sourceKey = src.sourceKey;
+        dst.playerCfg = src.playerCfg;
+        dst.reverseSort = src.reverseSort;
+        return dst;
+    }
+
     /** 消费 SmartSourceResolver 已拉取并测通的 VodInfo，0 额外等待直接渲染详情页 */
     private void applyPreloadedVod(VodInfo preloaded, String vid, String key) {
         vodId = vid;
         sourceKey = key;
         firstsourceKey = key;
-        boolean isVodCollect = RoomDataManger.isVodCollect(sourceKey, vodId);
-        tvCollect.setText(getString(isVodCollect ? R.string.det_fav_star : R.string.det_fav_unstar));
+        updateCollectState();
 
         Movie.Video v = new Movie.Video();
         v.id = vodId;
@@ -1204,12 +1248,7 @@ public class DetailActivity extends BaseActivity {
             showLoading();
             sourceViewModel.getDetail(sourceKey, vodId);
 
-            boolean isVodCollect = RoomDataManger.isVodCollect(sourceKey, vodId);
-            if (isVodCollect) {
-                tvCollect.setText(getString(R.string.det_fav_star));
-            } else {
-                tvCollect.setText(getString(R.string.det_fav_unstar));
-            }
+            updateCollectState();
         }
     }
 
