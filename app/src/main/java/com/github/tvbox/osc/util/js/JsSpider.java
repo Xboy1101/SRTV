@@ -47,9 +47,25 @@ public class JsSpider extends Spider {
     private final String api;
     private boolean cat;
 
+    /**
+     * 标记「当前线程就是本 spider 的 JS 线程」。
+     * QuickJSContext 非线程安全，所有 JS 执行都必须在这个单线程上；
+     * 判断它是为了在 JS 回调里重入 call() 时不去等自己（否则必然自死锁）。
+     */
+    private static final ThreadLocal<Boolean> IN_JS_THREAD = new ThreadLocal<>();
+
     public JsSpider(String key, String api, Class<?> cls) throws Exception {
         this.key = "J" + MD5.encode(key);
-        this.executor = Executors.newSingleThreadExecutor();
+        // 单线程 + 线程工厂：在该线程跑任何任务之前就把标记设好，
+        // 之后由 Global 提交回来的 JS 回调也在同一线程，同样带这个标记。
+        this.executor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(() -> {
+                IN_JS_THREAD.set(Boolean.TRUE);
+                r.run();
+            }, "js-spider-" + Math.abs(key.hashCode() % 1000));
+            t.setDaemon(true);
+            return t;
+        });
         this.api = api;
         this.dex = cls;
         initializeJS();
@@ -74,24 +90,54 @@ public class JsSpider extends Spider {
     private static final long JS_CALL_TIMEOUT_MS = 2800 + 3800;
 
     private Object call(String func, Object... args) {
-        Future<Object> pending = null;
-        Future<Object> outer = null;
+        if (jsObject == null) return null;
+
+        // 已在 JS 线程（JS 回调里同步调用 spider 方法）：不能等自己，只有已经完成的才取结果
+        if (Boolean.TRUE.equals(IN_JS_THREAD.get())) {
+            try {
+                Future<Object> inline = Async.run(jsObject, func, args);
+                return inline.isDone() ? inline.get() : null;
+            } catch (Throwable t) {
+                LOG.i("JS 重入调用失败：" + t);
+                return null;
+            }
+        }
+
+        final java.util.concurrent.atomic.AtomicReference<Future<Object>> holder =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+
         try {
-            // 两处等待都加超时：内层等 JS 返回值，外层等 executor 线程把结果交出来
-            pending = Async.run(jsObject, func, args);
-            final Future<Object> p = pending;
-            outer = submit(() -> p.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS));
-            return outer.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            // JS 必须在 executor 上执行（QuickJSContext 非线程安全）；
+            // 但**等待必须留在调用线程**——原来把等待提交到同一个 executor，
+            // 而 _http 的 complete 回调（Global.getCallback）也要排进这个 executor，
+            // 结果回调永远轮不上，Promise 永远不会完成：用 _http complete 的站每次必等满超时。
+            executor.execute(() -> {
+                try {
+                    holder.set(Async.run(jsObject, func, args));
+                } catch (Throwable t) {
+                    LOG.i("JS 调用提交失败：" + t);
+                } finally {
+                    started.countDown();
+                }
+            });
+            if (!started.await(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                LOG.i("JS 调用排队超时（" + JS_CALL_TIMEOUT_MS + "ms）：" + func);
+                return null;
+            }
+            Future<Object> pending = holder.get();
+            if (pending == null) return null;
+            return pending.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException te) {
-            // 超时后取消等待，避免超时的任务继续占 executor 队列、后续调用连环超时
+            Future<Object> pending = holder.get();
             if (pending != null) pending.cancel(true);
-            if (outer != null) outer.cancel(true);
             LOG.i("JS 调用超时（" + JS_CALL_TIMEOUT_MS + "ms），跳过本次调用：" + func);
             return null;
-        } catch (InterruptedException | ExecutionException e) {
-            LOG.i("Executor 提交或等待失败"+ e);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            LOG.i("JS 调用被中断：" + func);
             return null;
-        } catch (Exception e) {
+        } catch (ExecutionException | RuntimeException e) {
             LOG.i("JS 调用异常：" + e);
             return null;
         }
