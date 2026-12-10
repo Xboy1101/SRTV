@@ -1609,6 +1609,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private void onStartWatchdog() {
+        if (mVodInfo == null) return; // N1：tryNextLine() 第一行取 mVodInfo.seriesFlags，缺判空会 NPE
         if (firstFrameRecorded || mVideoView == null || extPlay || !isResumed()) return;
         int state = mVideoView.getCurrentPlayState();
         if (state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING

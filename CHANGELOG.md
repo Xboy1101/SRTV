@@ -1,5 +1,14 @@
 # 变更记录
 
+## 合并版补充（2026-12-10 13:25 CST，基于已发 v2.3.4 审核包，版本号未动）
+
+本包 = 已发审核包（19 处小修复 + 7 处核心链路说明）再合进二次审计的两项：
+
+- 播放器升级：`app/build.gradle` 里 7 个 media3 产物 1.4.1 → **1.11.1**，nextlib 由 `com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.2`（JitPack）改为 **`io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0`**（Maven Central）。只改 Gradle 坐标：minSdk 23 / compileSdk 36 / Kotlin 2.2.10 均已满足要求，不用动；Java import 不用改；IJK 兜底保留。1.12.0 仍是 beta，别升。
+- N1 加固：`PlayFragment.onStartWatchdog()` 开头补一行 `mVodInfo == null` 返回——`tryNextLine()` 第一行直接取 `mVodInfo.seriesFlags`，看门狗 8 秒超时走小窗换线时会撞上。
+
+编译方注意：先只改 Gradle 坐标编译一次，通过后再合 N1（本包两步已合好，出问题按这个顺序定位）。未跑完整 Gradle 构建，先跑 `./gradlew testUniversalGenericNormalDebugUnitTest`。真机必验：APK 增量、H.265 源、异常 TS 流、断网起播看 8 秒看门狗换线、搜一部片看 12 秒截止；另注意 1.9.0 起播不动会报 `StuckPlayerException`（以前是无限缓冲），慢源换线逻辑看它走没走到预期分支。
+
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 ## v2.3.4 代码审核（2026-12-10，未发版、不改版本号）
 
