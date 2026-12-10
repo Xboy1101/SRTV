@@ -1,6 +1,26 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.6（根治四项已知问题）
+
+承接 v2.3.5 的审核结论，把「已知未修的问题」里最严重的四项修掉。
+
+- **JsSpider 结构性死锁（根治）**：`call()` 原来把「等待 Promise」提交到**同一个单线程 executor**，
+  而 `_http` 的 `complete` 回调也要排进这个 executor，回调永远轮不上、Promise 永远不完成——
+  用 `_http(url, {complete})` 的 JS 站每次必定等满超时失败。现在 JS 仍在 executor 上跑，
+  等待放在调用线程；并给该线程加标记，JS 回调里重入 `call()` 时不自等。
+  顺带纠正：`Async.run()`（真正执行 JS）原来跑在调用线程上，不符合 QuickJS 的线程约束。
+- **搜索代际隔离**：`RefreshEvent` 加 `serial`，`getSearch(key, wd, serial)` 贯穿到结果事件；
+  两个搜索页按代际号丢弃旧一轮迟到结果，不再污染 `allRunCount` 与收尾时机；计数扣到负数时夹回 0；
+  12 秒截止时真正停工（`shutdownNow` + `JsLoader.stopAll` + `OkGo.cancelTag`）。
+- **`getFixUrl()` 不再阻塞主线程**：详情与分类请求改为「extend 就绪后再发」——非 http 或缓存命中时
+  同步返回，需联网时后台取回再回主线程继续（原来主线程最多卡 5 秒）。
+- **详情页 Room 读移出主线程**：历史记录恢复整段改为后台读完后回主线程渲染。
+
+验证：`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；release 构建通过。
+真机需回归：JS 站搜索/详情、快速重搜两次、搜一半进详情再返回、type 4 站点详情与分类、
+详情页「继续观看」位置恢复。
+
 ## v2.3.5（并入 Muse 审核版：稳定性与崩溃修复）
 
 审核全文见 [docs/REVIEW-20261210.md](docs/REVIEW-20261210.md)。本次把审核版的 11 个 Java 文件、
