@@ -285,8 +285,21 @@ public class SourceViewModel extends ViewModel {
                         }
                     });
         } else if (type == 4) {
-            String extend=sourceBean.getExt();
-            extend=getFixUrl(extend);
+            final SourceBean sortSite = sourceBean;
+            final String sortKey = sortCacheKey;
+            withFixedExtend(sourceBean.getExt(), new ExtendReady() {
+                @Override
+                public void onReady(String extend) {
+                    sendSortRequest(sortSite, sortKey, extend);
+                }
+            });
+        } else {
+            sortResult.postValue(null);
+        }
+    }
+
+    /** type 4 的分类请求（从 getSort 抽出：extend 就绪后再发，主线程不再等 5 秒） */
+    private void sendSortRequest(final SourceBean sourceBean, final String sortCacheKey, String extend) {
             OkGo.<String>get(sourceBean.getApi())
                     .tag(sourceBean.getKey() + "_sort")
                     .params("filter", "true")
@@ -337,11 +350,7 @@ public class SourceViewModel extends ViewModel {
                             sortResult.postValue(null);
                         }
                     });
-        } else {
-            sortResult.postValue(null);
-        }
     }
-
     // categoryContent
     public void cancelActiveListRequest() {
         listRequestSerial.incrementAndGet();
@@ -805,8 +814,22 @@ public class SourceViewModel extends ViewModel {
                 }
             });
         } else if (type == 0 || type == 1|| type == 4) {
-            String extend=sourceBean.getExt();
-            extend=getFixUrl(extend);
+            final SourceBean detailSite = sourceBean;
+            final String detailId = id;
+            final int detailType = type;
+            withFixedExtend(sourceBean.getExt(), new ExtendReady() {
+                @Override
+                public void onReady(String extend) {
+                    sendDetailRequest(detailSite, detailId, detailType, extend);
+                }
+            });
+        } else {
+            detailResult.postValue(null);
+        }
+    }
+
+    /** 站点详情请求（从 getDetail 抽出：extend 就绪后再发，主线程不再等 5 秒） */
+    private void sendDetailRequest(final SourceBean sourceBean, final String id, final int type, String extend) {
             com.lzy.okgo.request.GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
                     .tag("detail")
                     .params("ac", type == 0 ? "videolist" : "detail")
@@ -843,11 +866,7 @@ public class SourceViewModel extends ViewModel {
                             json(detailResult, "", sourceBean.getKey());
                         }
                     });
-        } else {
-            detailResult.postValue(null);
-        }
     }
-
     // searchContent
     public void getSearch(String sourceKey, String wd) {
         getSearch(sourceKey, wd, 0);
@@ -1103,6 +1122,44 @@ public class SourceViewModel extends ViewModel {
         });
     }
     private static final ConcurrentHashMap<String, String> extendCache = new ConcurrentHashMap<>();
+
+    /** extend 取回后的回调（不用 java.util.function，避免 minSdk 23 的可利用性差异） */
+    private interface ExtendReady {
+        void onReady(String extend);
+    }
+
+    /**
+     * 取站点 extend 的异步入口。
+     *
+     * <p>原来 getDetail / getSort 直接同步调 getFixUrl()，而 getFixUrl 里的
+     * future.get(5, TimeUnit.SECONDS) 等的是**调用线程**——ext 是 http 地址且缓存未命中时，
+     * 主线程最多卡 5 秒。
+     *
+     * <p>现在：非 http 或缓存命中时同步返回（无等待）；需要联网时丢到独立线程池取，
+     * 取回后回主线程继续原来的请求链。用独立线程池而不是 spThreadPool，
+     * 因为 getFixUrl 内部本身会 submit 到 spThreadPool 再等，单线程池上会自锁。
+     */
+    private void withFixedExtend(final String rawExtend, final ExtendReady next) {
+        final String extend = rawExtend == null ? "" : rawExtend;
+        final boolean cached = !extend.startsWith("http")
+                || extendCache.containsKey(MD5.string2MD5(extend));
+        if (cached) {
+            next.onReady(getFixUrl(extend));
+            return;
+        }
+        fixUrlPool.execute(() -> {
+            String fixed;
+            try {
+                fixed = getFixUrl(extend);
+            } catch (Throwable th) {
+                fixed = extend;
+            }
+            final String out = fixed;
+            mainHandler.post(() -> next.onReady(out));
+        });
+    }
+
+    private static final ExecutorService fixUrlPool = Executors.newFixedThreadPool(2);
     private String getFixUrl(final String extend) {
         if(!extend.startsWith("http"))return extend;
         final String key = MD5.string2MD5(extend);
