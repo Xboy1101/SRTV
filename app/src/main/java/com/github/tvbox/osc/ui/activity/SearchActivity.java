@@ -742,6 +742,8 @@ public class SearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
+            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾
+            if (event.serial != 0 && event.serial != searchSerial) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -838,9 +840,13 @@ public class SearchActivity extends BaseActivity {
     private final Runnable deadlineRunnable = new Runnable() {
         @Override
         public void run() {
-            LOG.i("搜索截止（" + SEARCH_DEADLINE_MS + "ms）：丢弃未开始的任务");
+            LOG.i("搜索截止（" + SEARCH_DEADLINE_MS + "ms）：丢弃未开始的任务并取消在途请求");
             try {
                 sourceViewModel.shutdownNow();
+            } catch (Throwable ignored) {
+            }
+            try {
+                OkGo.getInstance().cancelTag("search");
             } catch (Throwable ignored) {
             }
             SiteQualityStore.flush();
@@ -851,6 +857,8 @@ public class SearchActivity extends BaseActivity {
     };
 
     private void search(String title) {
+        // 代际号自增：此后旧一轮的所有结果事件都作废
+        final int serial = ++searchSerial;
         // 新一次搜索：先把上一轮节流中的质量记录落盘，再丢弃上一轮标题缓存
         SiteQualityStore.flush();
         EpisodeMatcher.resetSearchCaches();
@@ -867,7 +875,7 @@ public class SearchActivity extends BaseActivity {
             updateSearchFilterHeader(0, 0, true);
         }
         refreshSearchHistory(title);
-        boolean hasTasks = searchResult();
+        boolean hasTasks = searchResult(serial);
         deadlineHandler.removeCallbacks(deadlineRunnable);
         if (hasTasks) {
             deadlineHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
@@ -875,8 +883,10 @@ public class SearchActivity extends BaseActivity {
     }
 
     private AtomicInteger allRunCount = new AtomicInteger(0);
+    /** 搜索代际号：每次 search() 自增，旧一轮的迟到结果据此丢弃（见 FastSearchActivity 同名注释） */
+    private volatile int searchSerial = 0;
 
-    private boolean searchResult() {
+    private boolean searchResult(final int serial) {
         try {
             sourceViewModel.initExecutor();
         } catch (Throwable th) {
@@ -930,7 +940,7 @@ public class SearchActivity extends BaseActivity {
                 sourceViewModel.execute(new Runnable() {
                     @Override
                     public void run() {
-                        sourceViewModel.getSearch(key, q);
+                        sourceViewModel.getSearch(key, q, serial);
                     }
                 });
             }
@@ -964,7 +974,11 @@ public class SearchActivity extends BaseActivity {
         }
 
         int count = allRunCount.decrementAndGet();
-        if (count <= 0) {
+        if (count < 0) {
+            allRunCount.set(0);
+            return;
+        }
+        if (count == 0) {
             if (streamFilter != null) {
                 streamFilter.markSearchCompleted();
             }

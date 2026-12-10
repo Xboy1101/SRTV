@@ -119,6 +119,16 @@ public class FastSearchActivity extends BaseActivity {
         public void run() {
             searchDeadlineReached = true;
             flushPending();
+            // 截止不只是「显示层截止」：真正停工，释放线程与被占住的连接
+            try {
+                if (searchExecutorService != null) {
+                    searchExecutorService.shutdownNow();
+                    searchExecutorService = null;
+                    JsLoader.stopAll();
+                }
+            } catch (Throwable ignored) {
+            }
+            OkGo.getInstance().cancelTag("search");
             // 搜索结束：把节流中的站点质量记录强制落盘一次
             SiteQualityStore.flush();
             if (streamFilter != null) {
@@ -480,6 +490,8 @@ public class FastSearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
+            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾
+            if (event.serial != 0 && event.serial != searchSerial) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -494,6 +506,8 @@ public class FastSearchActivity extends BaseActivity {
     }
 
     private void search(String title) {
+        // 代际号自增：此后旧一轮的所有结果事件都作废
+        final int serial = ++searchSerial;
         // 新一次搜索：丢弃上一轮缓存的 titleKey / 匹配分
         EpisodeMatcher.resetSearchCaches();
         cancel();
@@ -523,7 +537,7 @@ public class FastSearchActivity extends BaseActivity {
         searchStartAt = SystemClock.elapsedRealtime();
         // 先派发任务再挂截止（与 SearchActivity 一致）：避免旧轮完成事件在
         // “已挂截止、计数未重置”的窗口里删掉新轮截止并误杀新搜索
-        boolean hasTasks = searchResult();
+        boolean hasTasks = searchResult(serial);
         if (hasTasks) {
             rankHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
         }
@@ -531,8 +545,14 @@ public class FastSearchActivity extends BaseActivity {
 
     private ExecutorService searchExecutorService = null;
     private final AtomicInteger allRunCount = new AtomicInteger(0);
+    /**
+     * 搜索代际号：每次 search() 自增，随任务透传给 SourceViewModel，结果事件带回同一个号。
+     * 只处理号相同（或未标记 = 0）的事件，旧一轮的迟到结果直接丢弃——原来快速重搜时
+     * 旧轮的完成事件会扣减新一轮的计数、把搜索提前收尾。
+     */
+    private volatile int searchSerial = 0;
 
-    private boolean searchResult() {
+    private boolean searchResult(final int serial) {
         try {
             if (searchExecutorService != null) {
                 searchExecutorService.shutdownNow();
@@ -591,7 +611,7 @@ public class FastSearchActivity extends BaseActivity {
                 @Override
                 public void run() {
                     try {
-                        sourceViewModel.getSearch(task[0], task[1]);
+                        sourceViewModel.getSearch(task[0], task[1], serial);
                     } catch (Exception e) {
 
                     }
@@ -651,7 +671,12 @@ public class FastSearchActivity extends BaseActivity {
         }
 
         int count = allRunCount.decrementAndGet();
-        if (count <= 0) {
+        if (count < 0) {
+            // 多出来的完成事件（被中断任务补发、或计数已被重置）：夹回 0，不重复收尾
+            allRunCount.set(0);
+            return;
+        }
+        if (count == 0) {
             // 全部站点返回：立即刷新缓冲，再通知筛选器搜索阶段完成
             flushPending();
             rankHandler.removeCallbacks(deadlineRunnable);
