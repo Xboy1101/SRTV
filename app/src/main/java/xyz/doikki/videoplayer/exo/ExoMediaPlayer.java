@@ -165,6 +165,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         this.headers = headers;
         mMediaSource = mMediaSourceHelper.getMediaSource(path, headers);
         errorCode = -1;
+        retriedTimes = 0;
     }
 
     @Override
@@ -213,6 +214,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     @Override
     public void reset() {
+        // 重播走同一实例 reset() + prepareAsync()：重试计数也要复位，否则重播后第一次出错就直接失败
+        retriedTimes = 0;
         if (mMediaPlayer != null) {
             mMediaPlayer.stop();
             mMediaPlayer.clearMediaItems();
@@ -314,6 +317,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void setOptions() {
         //准备好就开始播放
+        if (mMediaPlayer == null) return;
         mMediaPlayer.setPlayWhenReady(true);
     }
 

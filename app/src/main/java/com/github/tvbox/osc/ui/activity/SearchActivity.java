@@ -867,14 +867,16 @@ public class SearchActivity extends BaseActivity {
             updateSearchFilterHeader(0, 0, true);
         }
         refreshSearchHistory(title);
-        searchResult();
+        boolean hasTasks = searchResult();
         deadlineHandler.removeCallbacks(deadlineRunnable);
-        deadlineHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
+        if (hasTasks) {
+            deadlineHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
+        }
     }
 
     private AtomicInteger allRunCount = new AtomicInteger(0);
 
-    private void searchResult() {
+    private boolean searchResult() {
         try {
             sourceViewModel.initExecutor();
         } catch (Throwable th) {
@@ -916,8 +918,9 @@ public class SearchActivity extends BaseActivity {
         }
         if (siteKey.size() <= 0) {
             Toast.makeText(mContext, getString(R.string.search_site), Toast.LENGTH_SHORT).show();
-            //showEmpty();
-            return;
+            // 无可搜站点：立即给空态，不白等满 12s 截止
+            showEmpty();
+            return false;
         }
         List<String> queries = EpisodeMatcher.buildSearchQueries(searchTitle);
         if (queries.isEmpty()) queries.add(searchTitle);
@@ -932,6 +935,7 @@ public class SearchActivity extends BaseActivity {
                 });
             }
         }
+        return true;
     }
 
     private void searchData(AbsXml absXml) {

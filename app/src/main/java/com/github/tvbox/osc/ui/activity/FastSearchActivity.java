@@ -89,7 +89,6 @@ public class FastSearchActivity extends BaseActivity {
     private boolean isFilterMode = false;
     private String searchFilterKey = "";    // 过滤的key
     private HashMap<String, ArrayList<Movie.Video>> resultVods; // 搜索结果
-    private int finishedCount = 0;
     private final List<String> quickSearchWord = new ArrayList<>();
 
     // 结果排序：先缓冲 1.2 秒再按可播性排序刷新，避免结果边到边跳；总等待最多 12 秒
@@ -511,7 +510,6 @@ public class FastSearchActivity extends BaseActivity {
         searchFilterKey = "";
         isFilterMode = false;
         spNames.clear();
-        finishedCount = 0;
         rankHandler.removeCallbacksAndMessages(null);
         flushScheduled = false;
         pendingVods.clear();
@@ -523,15 +521,18 @@ public class FastSearchActivity extends BaseActivity {
             updateHeaderText(0, 0, true);
         }
         searchStartAt = SystemClock.elapsedRealtime();
-        rankHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
-
-        searchResult();
+        // 先派发任务再挂截止（与 SearchActivity 一致）：避免旧轮完成事件在
+        // “已挂截止、计数未重置”的窗口里删掉新轮截止并误杀新搜索
+        boolean hasTasks = searchResult();
+        if (hasTasks) {
+            rankHandler.postDelayed(deadlineRunnable, SEARCH_DEADLINE_MS);
+        }
     }
 
     private ExecutorService searchExecutorService = null;
     private final AtomicInteger allRunCount = new AtomicInteger(0);
 
-    private void searchResult() {
+    private boolean searchResult() {
         try {
             if (searchExecutorService != null) {
                 searchExecutorService.shutdownNow();
@@ -580,6 +581,11 @@ public class FastSearchActivity extends BaseActivity {
             }
         }
         allRunCount.set(tasks.size());
+        if (tasks.isEmpty()) {
+            // 无可搜站点：立即给空态，不白等满 12s 截止
+            if (!isFilterMode) showEmpty();
+            return false;
+        }
         for (final String[] task : tasks) {
             searchExecutorService.execute(new Runnable() {
                 @Override
@@ -592,6 +598,7 @@ public class FastSearchActivity extends BaseActivity {
                 }
             });
         }
+        return true;
     }
 
     // 向过滤栏添加有结果的spname

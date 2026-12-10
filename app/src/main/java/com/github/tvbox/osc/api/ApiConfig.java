@@ -166,7 +166,8 @@ public class ApiConfig {
         String TempKey = null, configUrl = "", pk = ";pk;";
         if (apiUrl.contains(pk)) {
             String[] a = apiUrl.split(pk);
-            TempKey = a[1];
+            // split 会丢弃尾部空串：地址以 ";pk;" 结尾时 a.length == 1，无 key
+            TempKey = a.length > 1 ? a[1] : null;
             if (apiUrl.startsWith("clan")) {
                 configUrl = clanToAddress(a[0]);
             } else if (apiUrl.startsWith("http")) {
@@ -446,7 +447,16 @@ public class ApiConfig {
         // 远端站点源
         SourceBean firstSite = null;
         SourceBean defaultMovieSite = null;
-        JsonArray sites = infoJson.has("video") ? infoJson.getAsJsonObject("video").getAsJsonArray("sites") : infoJson.get("sites").getAsJsonArray();
+        // 配置缺 sites 字段时按空数组处理，不让整份配置解析失败
+        JsonArray sites = null;
+        if (infoJson.has("video")) {
+            JsonObject video = infoJson.getAsJsonObject("video");
+            if (video != null && video.has("sites")) sites = video.getAsJsonArray("sites");
+        }
+        if (sites == null && infoJson.has("sites")) {
+            sites = infoJson.get("sites").getAsJsonArray();
+        }
+        if (sites == null) sites = new JsonArray();
         int siteSkipped = 0;
         java.util.List<String> siteSkippedKeys = new java.util.ArrayList<>();
         for (JsonElement opt : sites) {
@@ -516,15 +526,25 @@ public class ApiConfig {
         parseBeanList.clear();
         if (infoJson.has("parses")) {
             JsonArray parses = infoJson.get("parses").getAsJsonArray();
+            int parseSkipped = 0;
             for (JsonElement opt : parses) {
-                JsonObject obj = (JsonObject) opt;
-                ParseBean pb = new ParseBean();
-                pb.setName(obj.get("name").getAsString().trim());
-                pb.setUrl(obj.get("url").getAsString().trim());
-                String ext = obj.has("ext") ? obj.get("ext").getAsJsonObject().toString() : "";
-                pb.setExt(ext);
-                pb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));
-                parseBeanList.add(pb);
+                try {
+                    JsonObject obj = (JsonObject) opt;
+                    ParseBean pb = new ParseBean();
+                    pb.setName(obj.get("name").getAsString().trim());
+                    pb.setUrl(obj.get("url").getAsString().trim());
+                    String ext = obj.has("ext") ? obj.get("ext").getAsJsonObject().toString() : "";
+                    pb.setExt(ext);
+                    pb.setType(DefaultConfig.safeJsonInt(obj, "type", 0));
+                    parseBeanList.add(pb);
+                } catch (Throwable badParse) {
+                    // 一条坏解析（缺 name/url、字段类型不对）只跳过这一条，不拖垮整份配置
+                    parseSkipped++;
+                    LOG.e("parseJson: 跳过坏解析 原因=" + badParse);
+                }
+            }
+            if (parseSkipped > 0) {
+                LOG.e("parseJson: 共 " + parses.size() + " 个解析，跳过 " + parseSkipped + " 个坏解析");
             }
             if(!parseBeanList.isEmpty()){
                 addSuperParse();
@@ -702,8 +722,13 @@ public class ApiConfig {
             //追加的广告拦截
             if(infoJson.has("ads")){
                 for (JsonElement host : infoJson.getAsJsonArray("ads")) {
-                    if(!AdBlocker.hasHost(host.getAsString())){
-                        AdBlocker.addAdHost(host.getAsString());
+                    try {
+                        if(!AdBlocker.hasHost(host.getAsString())){
+                            AdBlocker.addAdHost(host.getAsString());
+                        }
+                    } catch (Throwable badAd) {
+                        // 非字符串的 ads 条目直接跳过
+                        LOG.e("parseJson: 跳过坏广告条目 原因=" + badAd);
                     }
                 }
             }
@@ -715,26 +740,31 @@ public class ApiConfig {
             String ijkCodec = Hawk.get(HawkConfig.IJK_CODEC, "");
             JsonArray ijkJsonArray = infoJson.has("ijk") ? infoJson.get("ijk").getAsJsonArray() : defaultJson.get("ijk").getAsJsonArray();
             for (JsonElement opt : ijkJsonArray) {
-                JsonObject obj = (JsonObject) opt;
-                String name = obj.get("group").getAsString();
-                LinkedHashMap<String, String> baseOpt = new LinkedHashMap<>();
-                for (JsonElement cfg : obj.get("options").getAsJsonArray()) {
-                    JsonObject cObj = (JsonObject) cfg;
-                    String key = cObj.get("category").getAsString() + "|" + cObj.get("name").getAsString();
-                    String val = cObj.get("value").getAsString();
-                    baseOpt.put(key, val);
+                try {
+                    JsonObject obj = (JsonObject) opt;
+                    String name = obj.get("group").getAsString();
+                    LinkedHashMap<String, String> baseOpt = new LinkedHashMap<>();
+                    for (JsonElement cfg : obj.get("options").getAsJsonArray()) {
+                        JsonObject cObj = (JsonObject) cfg;
+                        String key = cObj.get("category").getAsString() + "|" + cObj.get("name").getAsString();
+                        String val = cObj.get("value").getAsString();
+                        baseOpt.put(key, val);
+                    }
+                    IJKCode codec = new IJKCode();
+                    codec.setName(name);
+                    codec.setOption(baseOpt);
+                    if (name.equals(ijkCodec) || TextUtils.isEmpty(ijkCodec)) {
+                        codec.selected(true);
+                        ijkCodec = name;
+                        foundOldSelect = true;
+                    } else {
+                        codec.selected(false);
+                    }
+                    ijkCodes.add(codec);
+                } catch (Throwable badIjk) {
+                    // 一条坏 ijk 组（缺 group/options、字段类型不对）只跳过这一组
+                    LOG.e("parseJson: 跳过坏 ijk 组 原因=" + badIjk);
                 }
-                IJKCode codec = new IJKCode();
-                codec.setName(name);
-                codec.setOption(baseOpt);
-                if (name.equals(ijkCodec) || TextUtils.isEmpty(ijkCodec)) {
-                    codec.selected(true);
-                    ijkCodec = name;
-                    foundOldSelect = true;
-                } else {
-                    codec.selected(false);
-                }
-                ijkCodes.add(codec);
             }
             if (!foundOldSelect && ijkCodes.size() > 0) {
                 ijkCodes.get(0).selected(true);
@@ -867,7 +897,7 @@ public class ApiConfig {
             return new IJKCode();
         }
         for (IJKCode code : ijkCodes) {
-            if (code.getName().equals(name))
+            if (name != null && name.equals(code.getName()))
                 return code;
         }
         return ijkCodes.get(0);
@@ -883,6 +913,10 @@ public class ApiConfig {
         } else {
             String link = lanLink.substring(7);
             int end = link.indexOf('/');
+            if (end < 0) {
+                // 畸形 clan 地址（无路径分隔符）：直接返回原串，避免 substring 越界崩溃
+                return lanLink;
+            }
             return "http://" + link.substring(0, end) + "/file/" + link.substring(end + 1);
         }
     }
