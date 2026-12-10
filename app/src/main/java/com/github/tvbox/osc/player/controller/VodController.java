@@ -352,6 +352,15 @@ public class VodController extends BaseController {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         mHandler.removeCallbacks(mTimeRunnable);
+        // 其余定时器/消息也要清，否则退出播放页后仍在主线程循环、持有 Controller/Activity 引用
+        mHandler.removeCallbacks(mHideBottomRunnable);
+        mHandler.removeCallbacks(lockRunnable);
+        mHandler.removeCallbacks(mUpdateLayout);
+        mHandler.removeMessages(1000);
+        mHandler.removeMessages(1001);
+        mHandler.removeMessages(1002);
+        mHandler.removeMessages(1003);
+        mHandler.removeMessages(1004);
     }
 
     @Override
@@ -1681,7 +1690,10 @@ public class VodController extends BaseController {
     }
 
     public void evaluateScript(SourceBean sourceBean,String url, WebView web_view, XWalkView xWalk_view){
-        String clickSelector = sourceBean.getClickSelector().trim();
+        // 来源已被删除/改名后打开历史/收藏时 sourceBean 为 null；配置缺 click 字段时 getClickSelector() 为 null
+        if (sourceBean == null) return;
+        String clickRaw = sourceBean.getClickSelector();
+        String clickSelector = clickRaw == null ? "" : clickRaw.trim();
         clickSelector=clickSelector.isEmpty()?VideoParseRuler.getHostScript(url):clickSelector;
         if (!clickSelector.isEmpty()) {
             String selector;

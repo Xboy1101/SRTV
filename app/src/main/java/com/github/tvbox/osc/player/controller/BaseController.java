@@ -136,6 +136,14 @@ public abstract class BaseController extends BaseVideoController implements Gest
     };
 
     @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        // 1 秒网速循环是构造方法里启动的永不停止的自循环：detach 后必须停掉，
+        // 否则每次进出播放页都留一条常驻主线程的循环、持有 Controller/Activity 引用
+        mHandler.removeCallbacks(mRunnable);
+    }
+
+    @Override
     protected void initView() {
         super.initView();
         mAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);

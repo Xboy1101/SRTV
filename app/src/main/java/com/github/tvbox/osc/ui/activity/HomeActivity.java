@@ -95,7 +95,7 @@ import me.jessyan.autosize.utils.AutoSizeUtils;
 public class HomeActivity extends BaseActivity {
 
     // takagen99: Added to allow read string
-    private static Resources res;
+    private static volatile Resources res;
 
     private View currentView;
     private LinearLayout topLayout;

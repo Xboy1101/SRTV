@@ -74,12 +74,18 @@ public class JsSpider extends Spider {
     private static final long JS_CALL_TIMEOUT_MS = 2800 + 3800;
 
     private Object call(String func, Object... args) {
+        Future<Object> pending = null;
+        Future<Object> outer = null;
         try {
             // 两处等待都加超时：内层等 JS 返回值，外层等 executor 线程把结果交出来
-            final Future<Object> pending = Async.run(jsObject, func, args);
-            return submit(() -> pending.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-                    .get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            pending = Async.run(jsObject, func, args);
+            final Future<Object> p = pending;
+            outer = submit(() -> p.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            return outer.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException te) {
+            // 超时后取消等待，避免超时的任务继续占 executor 队列、后续调用连环超时
+            if (pending != null) pending.cancel(true);
+            if (outer != null) outer.cancel(true);
             LOG.i("JS 调用超时（" + JS_CALL_TIMEOUT_MS + "ms），跳过本次调用：" + func);
             return null;
         } catch (InterruptedException | ExecutionException e) {
@@ -103,7 +109,7 @@ public class JsSpider extends Spider {
     @Override
     public void init(Context context, String extend) {
         try {
-            if (cat) call("init", submit(() -> cfg(extend)).get());
+            if (cat) call("init", submit(() -> cfg(extend)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS));
             else call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
         }catch (Exception e){
 
@@ -131,7 +137,7 @@ public class JsSpider extends Spider {
     @Override
     public String categoryContent(String tid, String pg, boolean filter, HashMap<String, String> extend)  {
         try {
-            JSObject obj = submit(() -> new JSUtils<String>().toObj(ctx, extend)).get();
+            JSObject obj = submit(() -> new JSUtils<String>().toObj(ctx, extend)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             return (String) call("category", tid, pg, filter, obj);
         }catch (Exception e){
             return null;
@@ -167,7 +173,7 @@ public class JsSpider extends Spider {
     @Override
     public String playerContent(String flag, String id, List<String> vipFlags) {
         try {
-            JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)).get();
+            JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, vipFlags)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             return (String) call("play", flag, id, array);
         }catch (Exception e){
             return null;
@@ -196,7 +202,7 @@ public class JsSpider extends Spider {
     public Object[] proxyLocal(Map<String, String> params)  {
         try {
             if ("catvod".equals(params.get("from"))) return proxy2(params);
-            else return submit(() -> proxy1(params)).get();
+            else return submit(() -> proxy1(params)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
 
         }catch (Exception E){
             return new Object[0];
@@ -252,7 +258,7 @@ public class JsSpider extends Spider {
             }
             jsObject = (JSObject) ctx.get(ctx.getGlobalObject(), key);
             return null;
-        }).get();
+        }).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
     }
 
     public static byte[] byteFF(byte[] bytes) {
@@ -426,8 +432,8 @@ public class JsSpider extends Spider {
     private Object[] proxy2(Map<String, String> params) throws Exception {
         String url = params.get("url");
         String header = params.get("header");
-        JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))).get();
-        Object object = submit(() -> ctx.parse(header)).get();
+        JSArray array = submit(() -> new JSUtils<String>().toArray(ctx, Arrays.asList(url.split("/")))).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        Object object = submit(() -> ctx.parse(header)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         String json = (String) call("proxy", array, object);
         Res res = Res.objectFrom(json);
         String contentType = res.getContentType();

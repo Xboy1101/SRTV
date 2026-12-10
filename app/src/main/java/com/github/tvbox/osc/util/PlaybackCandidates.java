@@ -135,6 +135,9 @@ public final class PlaybackCandidates {
     public static void fill(String token, List<Candidate> list) {
         if (token == null) return;
         synchronized (LISTS) {
+            // token 已被后续 reserveToken() 挤出（连续打开 8 个以上详情页）时不再复活，
+            // 否则会让表超限且复活旧详情页的候选
+            if (!LISTS.containsKey(token)) return;
             LISTS.put(token, list == null ? new ArrayList<Candidate>() : list);
         }
     }

@@ -857,16 +857,34 @@ public class SourceViewModel extends ViewModel {
         }
         int type = sourceBean.getType();
         if (type == 3) {
-            try {
-                Spider sp = ApiConfig.get().getCSP(sourceBean);
-                String search = sp.searchContent(wd, false);
-                if (!TextUtils.isEmpty(search)) {
-                    json(searchResult, search, sourceBean.getKey());
-                } else {
-                    json(searchResult, "", sourceBean.getKey());
+            // 与 getSort/getDetail 的 type-3 对齐：包进带超时的 Future，避免挂死的 jar 爬虫
+            // 永久占住搜索线程（池耗尽后搜索整体停摆）。超时按失败分支发完成事件，保证计数扣减。
+            ExecutorService executor = Executors.newSingleThreadExecutor();
+            Future<String> future = executor.submit(new Callable<String>() {
+                @Override
+                public String call() throws Exception {
+                    Spider sp = ApiConfig.get().getCSP(sourceBean);
+                    return sp.searchContent(wd, false);
                 }
-            } catch (Throwable th) {
-                th.printStackTrace();
+            });
+            String search = null;
+            try {
+                search = future.get(15, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                e.printStackTrace();
+                future.cancel(true);
+            } catch (InterruptedException | ExecutionException e) {
+                e.printStackTrace();
+            } finally {
+                try {
+                    executor.shutdown();
+                } catch (Throwable th) {
+                    th.printStackTrace();
+                }
+            }
+            if (!TextUtils.isEmpty(search)) {
+                json(searchResult, search, sourceBean.getKey());
+            } else {
                 json(searchResult, "", sourceBean.getKey());
             }
         } else if (type == 0 || type == 1) {
@@ -934,6 +952,8 @@ public class SourceViewModel extends ViewModel {
                     });
         } else {
             searchResult.postValue(null);
+            // 与其他失败分支一致：必须发完成事件，否则 searchData() 收不到，allRunCount 永久少扣 1
+            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
         }
     }
 
@@ -1440,8 +1460,10 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void list(Map<Integer, String> urlMap) {
+                            if (urlMap == null || video.urlBean == null || video.urlBean.infoList == null) return;
                             for (int key : urlMap.keySet()) {
                                 String playList=urlMap.get(key);
+                                if (playList == null) continue;
                                 if (key < 0 || key >= video.urlBean.infoList.size()) continue;
                                 video.urlBean.infoList.get(key).urls = playList;
                                 String[] str = playList.split("#");

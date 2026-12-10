@@ -30,6 +30,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.RenderProcessGoneDetail;
 import android.widget.ImageView;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -138,6 +139,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import master.flame.danmaku.danmaku.model.BaseDanmaku;
@@ -887,6 +890,8 @@ public class PlayFragment extends BaseLazyFragment {
         requireActivity().runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                // post 到执行之间 Fragment 可能已 detach：重新校验
+                if (!isAdded()) return;
                 stopParse();
                 if (mVideoView != null) {
                     mVideoView.release();
@@ -901,35 +906,50 @@ public class PlayFragment extends BaseLazyFragment {
                         }
                         recordCurrentCompatMode();
                         try {
-                            int playerType = mVodPlayerCfg.getInt("pl");
+                            // mVodPlayerCfg 可能为 null（未经 setData 就触发解析）：null 按默认播放器走常规播放
+                            int playerType = mVodPlayerCfg != null ? mVodPlayerCfg.getInt("pl") : -1;
                             // takagen99: Check for External Player
                             extPlay = false;
                             if (playerType >= 10) {
-                                VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex);
-                                String playTitle = mVodInfo.name + " : " + vs.name;
-                                setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + "进行播放", true, false);
-                                boolean callResult = false;
-                                switch (playerType) {
-                                    case 10: {
-                                        extPlay = true;
-                                        callResult = MXPlayer.run(requireActivity(), url, playTitle, playSubtitle, headers);
-                                        break;
-                                    }
-                                    case 11: {
-                                        extPlay = true;
-                                        callResult = ReexPlayer.run(requireActivity(), url, playTitle, playSubtitle, headers);
-                                        break;
-                                    }
-                                    case 12: {
-                                        extPlay = true;
-                                        callResult = Kodi.run(requireActivity(), url, playTitle, playSubtitle, headers);
-                                        break;
+                                // 外部播放器分支：重新校验集数数据（post 到执行之间可能已被换集/换线改掉）
+                                VodInfo.VodSeries vs = null;
+                                if (mVodInfo != null && mVodInfo.seriesMap != null) {
+                                    List<VodInfo.VodSeries> cur = mVodInfo.seriesMap.get(mVodInfo.playFlag);
+                                    int curIdx = mVodInfo.playIndex;
+                                    if (cur != null && curIdx >= 0 && curIdx < cur.size()) {
+                                        vs = cur.get(curIdx);
                                     }
                                 }
-                                setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + (callResult ? "成功" : "失败"), callResult, !callResult);
-                                return;
+                                if (vs != null) {
+                                    String playTitle = mVodInfo.name + " : " + vs.name;
+                                    setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + "进行播放", true, false);
+                                    boolean callResult = false;
+                                    switch (playerType) {
+                                        case 10: {
+                                            extPlay = true;
+                                            callResult = MXPlayer.run(requireActivity(), url, playTitle, playSubtitle, headers);
+                                            break;
+                                        }
+                                        case 11: {
+                                            extPlay = true;
+                                            callResult = ReexPlayer.run(requireActivity(), url, playTitle, playSubtitle, headers);
+                                            break;
+                                        }
+                                        case 12: {
+                                            extPlay = true;
+                                            callResult = Kodi.run(requireActivity(), url, playTitle, playSubtitle, headers);
+                                            break;
+                                        }
+                                    }
+                                    setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + (callResult ? "成功" : "失败"), callResult, !callResult);
+                                    return;
+                                }
+                                // 集数数据无效：跳过外部播放器，走下面的常规播放
                             }
                         } catch (JSONException e) {
+                            e.printStackTrace();
+                        } catch (RuntimeException e) {
+                            // post 到执行之间数据可能被换掉：NPE/越界不再逃逸
                             e.printStackTrace();
                         }
                         hideTip();
@@ -1320,6 +1340,11 @@ public class PlayFragment extends BaseLazyFragment {
             mHandler.removeMessages(MSG_BLACK_SCREEN_CHECK);
             mHandler.removeMessages(MSG_SITE_TIMEOUT);
             mHandler.removeMessages(MSG_STABLE_PLAY);
+            // 嗅探消息也要清：否则销毁后 100（嗅探超时）仍会触发 errorWithRetry，
+            // 在已销毁的 Fragment 上复活解析/换线/播放
+            mHandler.removeMessages(100);
+            mHandler.removeMessages(200);
+            mHandler.removeMessages(300);
         }
         EventBus.getDefault().unregister(this);
         if (mVideoView != null) {
@@ -1774,15 +1799,25 @@ public class PlayFragment extends BaseLazyFragment {
 
     void initParseLoadFound() {
         loadFoundCount.set(0);
-        loadFoundVideoUrls = new LinkedList<String>();
-        loadFoundVideoUrlsHeader = new HashMap<String, HashMap<String, String>>();
+        // 并发集合只清空不重建，避免 IO 线程正往旧引用里写时引用被换掉
+        loadFoundVideoUrls.clear();
+        loadFoundVideoUrlsHeader.clear();
     }
     public void setPlayTitle(boolean show)
     {
         if(show){
             String playTitleInfo= "";
             if(mVodInfo!=null){
-                playTitleInfo = mVodInfo.name + " " + mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.playIndex).name;
+                // 集数数据无效时只显示片名，不崩溃
+                String epName = "";
+                if (mVodInfo.seriesMap != null) {
+                    List<VodInfo.VodSeries> cur = mVodInfo.seriesMap.get(mVodInfo.playFlag);
+                    int curIdx = mVodInfo.playIndex;
+                    if (cur != null && curIdx >= 0 && curIdx < cur.size() && cur.get(curIdx) != null) {
+                        epName = cur.get(curIdx).name;
+                    }
+                }
+                playTitleInfo = mVodInfo.name + " " + epName;
             }
             mController.setTitle(playTitleInfo);
         }else {
@@ -1791,7 +1826,18 @@ public class PlayFragment extends BaseLazyFragment {
     }
     public void play(boolean reset) {
     	if (mVodInfo == null) return;
-        VodInfo.VodSeries vs = mVodInfo.seriesMap.get(mVodInfo.playFlag).get(mVodInfo.getplayIndex());
+        // 与 tryNextLine 同款三重守卫：脏数据（换线/换站后分组不存在、详情刷新替换了 seriesMap）直接崩溃
+        if (mVodInfo.seriesMap == null) {
+            errorWithRetry("集数数据异常", false);
+            return;
+        }
+        List<VodInfo.VodSeries> cur = mVodInfo.seriesMap.get(mVodInfo.playFlag);
+        int curIdx = mVodInfo.getplayIndex();
+        if (cur == null || curIdx < 0 || curIdx >= cur.size()) {
+            errorWithRetry("集数数据异常", false);
+            return;
+        }
+        VodInfo.VodSeries vs = cur.get(curIdx);
         playRequestAt = SystemClock.elapsedRealtime();
         firstFrameRecorded = false;
         mHandler.removeMessages(MSG_START_WATCHDOG);
@@ -2243,9 +2289,19 @@ public class PlayFragment extends BaseLazyFragment {
     private XWalkWebClient mX5WebClient;
     private WebView mSysWebView;
     private SysWebClient mSysWebClient;
-    private final Map<String, Boolean> loadedUrls = new HashMap<>();
-    private LinkedList<String> loadFoundVideoUrls = new LinkedList<>();
-    private HashMap<String, HashMap<String, String>> loadFoundVideoUrlsHeader = new HashMap<>();
+    private final Map<String, Boolean> loadedUrls = new ConcurrentHashMap<>();
+    // 嗅探去重缓存（url -> 是否广告）：只增不减会无界增长。
+    // 超上限时整体清空，最坏情况只是个别广告 URL 被重新判定一次，无正确性影响。
+    private static final int LOADED_URLS_MAX = 500;
+
+    private void cacheLoadedUrl(String url, boolean ad) {
+        if (loadedUrls.size() >= LOADED_URLS_MAX) loadedUrls.clear();
+        loadedUrls.put(url, ad);
+    }
+    // 嗅探拦截回调跑在 WebView 多个 IO 线程上，同时 UI 线程也会 poll/重建：
+    // 用并发集合，避免 HashMap/LinkedList 并发读写损坏结构、丢视频地址
+    private final ConcurrentLinkedQueue<String> loadFoundVideoUrls = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<String, HashMap<String, String>> loadFoundVideoUrlsHeader = new ConcurrentHashMap<>();
     private final AtomicInteger loadFoundCount = new AtomicInteger(0);
 
     void loadWebView(String url) {
@@ -2294,7 +2350,10 @@ public class PlayFragment extends BaseLazyFragment {
 
     void loadUrl(String url) {
         if (!isAdded()) return;
-        requireActivity().runOnUiThread(new Runnable() {
+        // 一次取 Activity：isAdded() 与 requireActivity() 之间 detach 会抛 IllegalStateException
+        android.app.Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) return;
+        activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 if (mXwalkWebView != null) {
@@ -2328,7 +2387,10 @@ public class PlayFragment extends BaseLazyFragment {
     void stopLoadWebView(boolean destroy) {
         if (mActivity == null) return;
         if (!isAdded()) return;
-        requireActivity().runOnUiThread(new Runnable() {
+        // 一次取 Activity：isAdded() 与 requireActivity() 之间 detach 会抛 IllegalStateException
+        android.app.Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) return;
+        activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
 
@@ -2338,6 +2400,10 @@ public class PlayFragment extends BaseLazyFragment {
                     if (destroy) {
 //                        mXwalkWebView.clearCache(true);
                         mXwalkWebView.removeAllViews();
+                        // destroy() 前必须先从父布局摘掉，否则残留视图随 Activity 累积
+                        if (mXwalkWebView.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) mXwalkWebView.getParent()).removeView(mXwalkWebView);
+                        }
                         mXwalkWebView.onDestroy();
                         mXwalkWebView = null;
                     }
@@ -2348,6 +2414,10 @@ public class PlayFragment extends BaseLazyFragment {
                     if (destroy) {
 //                        mSysWebView.clearCache(true);
                         mSysWebView.removeAllViews();
+                        // destroy() 前必须先从父布局摘掉，否则残留视图随 Activity 累积
+                        if (mSysWebView.getParent() instanceof ViewGroup) {
+                            ((ViewGroup) mSysWebView.getParent()).removeView(mSysWebView);
+                        }
                         mSysWebView.destroy();
                         mSysWebView = null;
                     }
@@ -2490,6 +2560,17 @@ public class PlayFragment extends BaseLazyFragment {
         }
 
         @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            // 渲染器死亡（v2.3.1 无日志闪退的根因之一）：不等 8 秒嗅探超时，直接走失败重试；
+            // 返回 true 表示已处理，系统不会再杀进程
+            LOG.i("echo-onRenderProcessGone didCrash=" + detail.didCrash());
+            if (!isAdded()) return true;
+            stopParse();
+            errorWithRetry("页面渲染失败", false);
+            return true;
+        }
+
+        @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             return false;
         }
@@ -2531,7 +2612,7 @@ public class PlayFragment extends BaseLazyFragment {
             boolean ad;
             if (!loadedUrls.containsKey(url)) {
                 ad = AdBlocker.isAd(url);
-                loadedUrls.put(url, ad);
+                cacheLoadedUrl(url, ad);
             } else {
                 ad = loadedUrls.get(url);
             }
@@ -2708,7 +2789,7 @@ public class PlayFragment extends BaseLazyFragment {
             boolean ad;
             if (!loadedUrls.containsKey(url)) {
                 ad = AdBlocker.isAd(url);
-                loadedUrls.put(url, ad);
+                cacheLoadedUrl(url, ad);
             } else {
                 ad = loadedUrls.get(url);
             }

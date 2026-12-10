@@ -1,6 +1,32 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.5（并入 Muse 审核版：稳定性与崩溃修复）
+
+审核全文见 [docs/REVIEW-20261210.md](docs/REVIEW-20261210.md)。本次把审核版的 11 个 Java 文件、
+gradle wrapper（7.5 → 8.7，AGP 8.6.1 要求 8.7+）和 docs/SIGNING.md 合入，**未采纳审核包里那份更旧的
+scripts/release.sh**（会回退 v2.3.4 的推送重试与 Release 前置校验）。
+
+- **搜索**：`getSearch()` 的非法 type 分支补发完成事件（原来 `allRunCount` 永久少扣 1、整轮搜索收不了尾）；
+  type-3 jar 爬虫搜索包进 15s 超时，挂死的 jar 站不再占满 12 个池线程；无可搜站点时立即给空态，不白等 12s。
+- **配置解析**：B7 补齐 parses / ijk / ads 三个循环的逐条隔离；缺 `sites` 字段按空数组处理；
+  `";pk;"` 分割与 `clanToAddress()` 加长度守卫；`getIJKCodec()` 的 name 判空。
+- **JS 爬虫**：`JsSpider` 其余 7 处无界 `.get()` 全部补 6600ms 超时（含构造器里加载 JS 模块那次），
+  超时后 `cancel(true)` 避免任务继续占队列。
+- **播放与 WebView**：`PlayFragment` 补清嗅探消息 100/200/300；销毁 WebView 前先从父布局摘掉；
+  新增 `onRenderProcessGone()` 处理渲染器死亡（v2.3.1 无日志闪退的根因之一）；
+  嗅探集合改并发集合并在 `initParseLoadFound()` 里只 `clear()` 不重建；`loadedUrls` 加 500 上限；
+  `play()` / `setPlayTitle()` / `startPlayUrl()` 补集数数据三重守卫。
+- **控制器泄漏**：`BaseController.onDetachedFromWindow()` 停掉构造方法里启动的 1 秒网速循环；
+  `VodController.onDetachedFromWindow()` 补清 4 个 runnable 与消息 1000–1004。
+- **播放器**：`ExoMediaPlayer.reset()` 复位 `retriedTimes`（重播后第一次出错不再直接失败）。
+- **未升级播放器内核**：Media3 保持 1.4.1、NextLib 0.8.2、IJK FFmpeg 4.0 不动，理由见审核文档。
+- **已知未修**（详见审核文档「已知未修的问题」）：搜索代际隔离、`getFixUrl()` 主线程最多阻塞 5s、
+  JsSpider 结构性死锁（`_http complete` 回调类站点现为「必定 6.6s 失败」）、`DetailActivity` 一处 Room 读仍在主线程。
+
+验证：`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；
+release 构建通过（审核版自述从未跑通 Gradle 构建，本次补齐）。
+
 ## v2.3.4（删启动动画 + 换新图标与 banner）
 
 - **删除 App 启动动画**：开屏遮罩（旋转图标 + 字标上浮，最短 0.9s / 最长 2.5s）整块移除，
