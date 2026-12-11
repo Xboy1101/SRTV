@@ -31,6 +31,9 @@
     <uses-permission
         android:name="android.permission.MOUNT_UNMOUNT_FILESYSTEMS"
         tools:node="remove" />
+    <!-- 应用内更新（v2.3.10 起）：部分电视调不起浏览器，改为 App 内下载后交系统安装器。
+         仅在已授权时使用，未授权时回退浏览器，见 UpdateManager -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -53,6 +56,17 @@
         android:requestLegacyExternalStorage="true"
         android:usesCleartextTraffic="true"
         tools:replace="android:allowBackup">
+
+        <!-- 应用内更新：把 cache/updates 里的 APK 交给系统安装器（FileProvider 不允许直接传 file://） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
 
         <activity
             android:name=".ui.activity.HomeActivity"

@@ -1,20 +1,28 @@
 package com.github.tvbox.osc.update;
 
 import android.app.Activity;
+import android.app.ProgressDialog;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
 import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
 
 import com.github.tvbox.osc.R;
 import com.github.tvbox.osc.ui.dialog.TipDialog;
 import com.github.tvbox.osc.util.LOG;
 
+import java.io.File;
+import java.util.Locale;
+
 /**
- * 更新流程：检查 → 提示 → 交给浏览器下载。
+ * 更新流程：检查 → 提示 → 应用内下载（带进度、SHA-256 校验）→ 交系统安装器。
  *
- * <p>v1.0.20 起应用不再自己下载、安装 APK（不申请 REQUEST_INSTALL_PACKAGES）：
- * 应用内下载安装是 Play 保护机制等安全扫描判定"恶意下载器"的典型特征。
- * 发现新版本后只弹窗提示，用户确认后用浏览器打开安装包地址，由用户自己安装。
+ * <p>v2.3.10 起改为应用内下载安装：部分电视调不起浏览器，只能靠 App 自己把安装包下载下来。
+ * 申请了 `REQUEST_INSTALL_PACKAGES`，但**仅在系统已授权时**才调系统安装器；
+ * 未授权时引导用户去系统设置开启，仍不行则回退浏览器下载（见 {@link #installApk}）。
  *
  * <p>每次进程生命周期内只自动提示一次，避免用户每回到首页都被打断。
  */
@@ -109,7 +117,7 @@ public final class UpdateManager {
                     @Override
                     public void right() {
                         holder[0].dismiss();
-                        openDownload(activity, info);
+                        startUpdate(activity, info);
                     }
 
                     @Override
@@ -119,8 +127,161 @@ public final class UpdateManager {
         holder[0].show();
     }
 
-    /** 用浏览器打开安装包地址；GitHub 地址优先走检查时连通的加速源 */
-    private static void openDownload(Activity activity, UpdateInfo info) {
+    /** 应用内下载：带进度条，成功后交系统安装器；失败/无权限时退回浏览器 */
+    private static void startUpdate(final Activity activity, final UpdateInfo info) {
+        final ProgressDialog progress = new ProgressDialog(activity);
+        progress.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        progress.setMax(100);
+        progress.setProgress(0);
+        progress.setMessage(activity.getString(R.string.update_downloading));
+        progress.setCancelable(true);
+        progress.setCanceledOnTouchOutside(false);
+        try {
+            progress.show();
+        } catch (Throwable th) {
+            LOG.e("Show download progress failed: " + th.getMessage());
+            openInBrowser(activity, info);
+            return;
+        }
+
+        final UpdateDownloader.DownloadHandle handle = UpdateDownloader.download(activity, info,
+                new UpdateDownloader.Callback() {
+                    @Override
+                    public void onProgress(int percent, long downloadedBytes, long totalBytes) {
+                        if (!progress.isShowing()) return;
+                        if (percent >= 0) progress.setProgress(percent);
+                        progress.setMessage(activity.getString(R.string.update_downloading_progress,
+                                sizeText(downloadedBytes), sizeText(totalBytes)));
+                    }
+
+                    @Override
+                    public void onSuccess(File apkFile) {
+                        dismissQuietly(progress);
+                        installApk(activity, apkFile, info);
+                    }
+
+                    @Override
+                    public void onFailed(String reason) {
+                        dismissQuietly(progress);
+                        promptDownloadFailed(activity, info, reason);
+                    }
+
+                    @Override
+                    public void onCancelled() {
+                        dismissQuietly(progress);
+                    }
+                });
+
+        progress.setOnCancelListener(dialog -> handle.cancel());
+    }
+
+    /** 交给系统安装器。未授予「安装未知应用」时先去设置页，仍不行则回退浏览器 */
+    private static void installApk(final Activity activity, final File apkFile, final UpdateInfo info) {
+        if (activity == null || activity.isFinishing()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            boolean allowed;
+            try {
+                allowed = activity.getPackageManager().canRequestPackageInstalls();
+            } catch (Throwable th) {
+                allowed = false;
+            }
+            if (!allowed) {
+                // 没有安装权限：打开本应用的「安装未知应用」设置页，让用户自己开；开完再点检查更新会用已校验的缓存直接安装
+                Toast.makeText(activity, R.string.update_install_permission_hint, Toast.LENGTH_LONG).show();
+                try {
+                    Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + activity.getPackageName()));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                } catch (Throwable th) {
+                    LOG.e("Open install permission settings failed: " + th.getMessage());
+                    openInBrowser(activity, info);
+                }
+                return;
+            }
+        }
+        try {
+            Uri apkUri = FileProvider.getUriForFile(activity,
+                    activity.getPackageName() + ".fileprovider", apkFile);
+            Intent intent = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(apkUri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            activity.startActivity(intent);
+        } catch (Throwable th) {
+            // 有些电视根本没有系统安装器可用（或 FileProvider 未生效）：退回浏览器下载
+            LOG.e("Launch system installer failed: " + th.getMessage());
+            promptInstallFailed(activity, info);
+        }
+    }
+
+    private static void promptDownloadFailed(final Activity activity, final UpdateInfo info, String reason) {
+        if (activity == null || activity.isFinishing()) return;
+        final TipDialog[] holder = new TipDialog[1];
+        holder[0] = new TipDialog(activity,
+                activity.getString(R.string.update_download_failed, reason == null ? "" : reason),
+                activity.getString(R.string.update_cancel),
+                activity.getString(R.string.update_use_browser),
+                new TipDialog.OnListener() {
+                    @Override
+                    public void left() {
+                        holder[0].dismiss();
+                    }
+
+                    @Override
+                    public void right() {
+                        holder[0].dismiss();
+                        openInBrowser(activity, info);
+                    }
+
+                    @Override
+                    public void cancel() {
+                    }
+                });
+        holder[0].show();
+    }
+
+    private static void promptInstallFailed(final Activity activity, final UpdateInfo info) {
+        if (activity == null || activity.isFinishing()) return;
+        final TipDialog[] holder = new TipDialog[1];
+        holder[0] = new TipDialog(activity,
+                activity.getString(R.string.update_installer_failed_fallback),
+                activity.getString(R.string.update_cancel),
+                activity.getString(R.string.update_use_browser),
+                new TipDialog.OnListener() {
+                    @Override
+                    public void left() {
+                        holder[0].dismiss();
+                    }
+
+                    @Override
+                    public void right() {
+                        holder[0].dismiss();
+                        openInBrowser(activity, info);
+                    }
+
+                    @Override
+                    public void cancel() {
+                    }
+                });
+        holder[0].show();
+    }
+
+    private static void dismissQuietly(ProgressDialog dialog) {
+        try {
+            if (dialog != null && dialog.isShowing()) dialog.dismiss();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 下载进度里的体积显示：1.2 MB / 42.1 MB */
+    private static String sizeText(long bytes) {
+        if (bytes <= 0) return "0.0 MB";
+        return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+    }
+
+    /** 兜底：用浏览器打开安装包地址；GitHub 地址优先走检查时连通的加速源 */
+    private static void openInBrowser(Activity activity, UpdateInfo info) {
         String url = UpdateMirrors.candidates(info.apkUrl).get(0) + info.apkUrl;
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
