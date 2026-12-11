@@ -4,16 +4,16 @@
 
 ## v2.3.10 审计修复（2026-12-11，基于上游 v2.3.10，版本号未动）
 
-审计报告见 `~/workspace/starriver-tv-review/review-v2.3.10-20261211.md`。审计在 590165e..cac48c5 区间找出 34 个问题，本轮修了 31 个，3 个留待处理（见末尾）。**以下均为代码级修复，未跑完整 Gradle 构建、未真机验证，需编译 + 真机回归后才算修好。**
+审计报告见 `~/workspace/starriver-tv-review/review-v2.3.10-20261211.md`。审计在 590165e..cac48c5 区间找出 34 个问题，本轮修了 31 个；V9、V10、V13 后续续修（见下），只剩 U1 未彻底修。**以下均为代码级修复，未跑完整 Gradle 构建、未真机验证，需编译 + 真机回归后才算修好。**
 
 - 更新流程（U2–U8）：`release.sh` 的 `retry()` 遇确定性 HTTP 错误（404/422）立即重抛，不再白等 50 秒；上传失败与建 Release 失败改为 exit 1，第 6 步 update.json 与两个 APK 任一非 200 即失败（目录页仍只警告）；`update_failed` 文案改为“连不上更新服务器”；强制更新的返回键/取消同样退出应用；`UpdateChecker` 收到损坏的 update.json 时继续试下一个源，全不合法才报检查失败；`RefreshEvent` 第 35 行注释的乱码字符改回“事件”；`BaseController`/`VodController` 补 `onAttachedToWindow()` 重新挂定时循环。另：`release.sh` 删了一行重复的 heredoc 结束符 `PY`（原文件有两个连续的 `PY`，第二个会被当 shell 命令执行，在 `set -e` 下 exit 127 中断发布）。
 - JsSpider（J1–J13 全修）：`destroy()` 加 `destroyed` 幂等标志、`call()` 入口守卫、排空回调再销毁、`Global.getCallback` 包 try/catch 并 `res.close()`；`IN_JS_THREAD` 由 static ThreadLocal 改为实例级 `volatile Thread jsThread`；重入异步未完成记日志并注明不支持；`call()` 改单一 deadline（排队 + Promise 共用 6.6s）；排队超时用 `submit(Callable)` 拿 Future 取消；超时取消到网络层（`Global` 登记每请求 Call，超时先 `call.cancel()`）；`init()` 非 cat 分支的 `ctx.parse` 也进 executor；初始化超时单设 15s，失败时提交清理任务；连续 3 次排队超时判定实例已死，`JsLoader` 丢弃重建；`destroy()` 循环 try/catch；`Timer` 改守护线程 + `Global.close()`；线程名 `Math.floorMod`；删 `getContent()` 死代码；`Async.then()` 注册 reject 回调，Promise reject 不再等满超时。
 - 搜索与详情（V1–V8、V11、V12）：`PlayFragment` 嗅探重试 `poll()` 判空、两处 `containsKey + get` 改一次 `get`；`DetailActivity` Room 回调加生命周期与本轮身份守卫、取值空守卫；快搜失败事件改回 `TYPE_QUICK_SEARCH_RESULT`，搜索页不再放行 `serial == 0` 的事件；详情请求加 `cancelTag("detail")` 与代际号（`AbsXml.detailSerial`）；快搜请求 tag 独立为 `quick_search`；`ApiConfig.parseJson` 数组取值先 `isJsonArray()` 再取；`FastSearchActivity` 截止任务的 `cancelTag` 包 try/catch。
 
+- V9、V10、V13（续修，2026-12-11）：V9 `withFixedExtend` 同 key 在途去重（`extendInflight` 登记回调、取回后批量分发，不再重复发 HTTP）；V10 type-3 搜索改用共用缓存守护线程池（线程 60s 空闲回收，不响应中断的爬虫不再每次漏一个池线程），不再每次新建单线程池；V13 搜索页 `onResume` 恢复时先把 `searchSerial` 加一（旧轮被中断任务的补发事件带旧号、直接丢弃），恢复任务按 `searchTaskParams` 映射用新号重发（SearchActivity 与 FastSearchActivity 同改）；`RefreshEvent.TYPE_SET_DANMU_SETTINGS` 由 18 改为 19，消除与 `TYPE_PROXYS_CHANGE` 的值重复（之前手机推代理地址会让 PlayFragment 把 String 强转 Boolean 闪退）。
+
 未修 / 未彻底修：
 - **U1（更新走明文 HTTP）未彻底修**：清单与 APK 仍走 `http://8.137.59.94/...`，SHA-256 可被同时篡改清单与 APK 的中间人“自洽绕过”。客户端单方面拒绝非 https 会直接断掉现有更新；GitHub 交叉核对也做不了（`release.sh` 不把 update.json 同步到 GitHub Release，且同版本重跑会重建 APK 产生新 SHA，GitHub 副本会过期）。真正的修法是服务端配 HTTPS（有域名与 Cloudflare 最省事），需服务端配合。
-- V9（`withFixedExtend` 在途去重）、V10（type-3 搜索共享线程池）：报告标为“可选”，改动涉及异步分发路径/结构，本轮跳过。
-- V13：仅记录，不计入本次回归，未动。
 
 验证：改动的 17 个 Java 文件做过 javac 语法级检查（依赖未缓存，只能区分语法错误与缺符号错误，未做完整构建）；`release.sh` 经 `bash -n` 与两段内嵌 Python 的 `py_compile`；`git diff` 通读，无无关改动、无调试残留。真机必验：JsSpider 相关（死循环源、超时取消、跨源调用）、详情页快搜选片竞速、搜索页 12 秒截止、应用内更新全流程。
 

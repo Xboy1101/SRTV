@@ -26,7 +26,10 @@ public class RefreshEvent {
     public static final int TYPE_APP_REFRESH = 15;
     public static final int TYPE_FILTER_CHANGE = 16;
     public static final int TYPE_REFRESH_NOTIFY = 17;
-    public static final int TYPE_SET_DANMU_SETTINGS = 18;
+    // V13：各 TYPE_ 常量值必须唯一——之前 TYPE_SET_DANMU_SETTINGS 与 TYPE_PROXYS_CHANGE 都是 18，
+    // 手机推送代理地址时 PlayFragment 会误当成弹幕设置、把 String 强转 Boolean 闪退；反过来弹幕设置事件
+    // 也会被当成代理变更。改为 19（未被占用；已用 0–18、30、99），各处都用常量名引用，无字面量 18 的订阅方。
+    public static final int TYPE_SET_DANMU_SETTINGS = 19;
     /** 播放页因失败自动换了线路或站点；obj 为 {@link PlaySwitch} */
     public static final int TYPE_PLAY_SWITCHED = 30;
 
