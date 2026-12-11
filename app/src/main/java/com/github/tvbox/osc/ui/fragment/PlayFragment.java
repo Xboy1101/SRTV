@@ -1609,6 +1609,8 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private void onStartWatchdog() {
+        // N1：tryNextLine() 第一行直接取 mVodInfo.seriesFlags，小窗 8 秒看门狗走到换线时会撞上 NPE
+        if (mVodInfo == null) return;
         if (firstFrameRecorded || mVideoView == null || extPlay || !isResumed()) return;
         int state = mVideoView.getCurrentPlayState();
         if (state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING

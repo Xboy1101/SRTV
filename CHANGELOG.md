@@ -1,6 +1,33 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.7（播放器内核升级 media3 1.11.1 + 看门狗判空）
+
+合并外部 AI 提供的 v2.3.4 审核包增强版，但**只取其两项真实增量**——那份包的基线是 v2.3.4/v2.3.5，
+不含本仓库 v2.3.6 的四项修复（JsSpider 死锁、搜索代际隔离、getFixUrl、详情页 Room 读），
+若整包覆盖会把这四项回退，故按文件逐项判断后只合入下面两项。
+
+- **播放器升级**：`androidx.media3` 七个产物 1.4.1 → **1.11.1**；nextlib 由
+  `com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.2`（JitPack）改为
+  **`io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0`**（Maven Central）。
+  minSdk 23 / compileSdk 36 / Kotlin 2.2.10 均已满足，Java import 不用改，IJK 兜底保留。
+  本仓库代码未使用 1.11.1 已移除的 `setExperimentalEnableHagcPlayback`，编译无改动。
+- **N1 加固**：`PlayFragment.onStartWatchdog()` 开头补 `mVodInfo == null` 直接返回——
+  `tryNextLine()` 第一行就取 `mVodInfo.seriesFlags`，小窗 8 秒看门狗走到换线时会撞上 NPE。
+
+验证（外部包自述「未跑完整 Gradle 构建」，本次补齐）：
+`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；release 构建（含 R8）通过；
+已确认 Gradle 实际解析到 1.11.1 与 nextlib 1.11.1-0.19.0（缓存与资源合并产物均有记录）。
+
+APK 体积 36,723,764 → 43,495,542 字节（+6.8 MB，来自新版 media3 本身）。
+
+**真机必验（播放器升级的实际风险点）**：
+1. 1.9.0 起「起播不动」会抛 `StuckPlayerException`（以前是无限缓冲），要看慢源换线逻辑是否
+   走到预期分支——这是本次最需要盯的行为变化。
+2. H.265 源、异常 TS 流、断网起播（看 8 秒看门狗换线）。
+3. `app/libs/lib-decoder-ffmpeg-release.aar`（media3 FFmpeg 音频扩展）与新版的运行时兼容性
+   未验证——它编译期无碍，但运行时若音频异常，优先怀疑这里。
+
 ## v2.3.6（根治四项已知问题）
 
 承接 v2.3.5 的审核结论，把「已知未修的问题」里最严重的四项修掉。
