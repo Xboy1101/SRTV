@@ -248,7 +248,10 @@ def retry(fn, what):
     for i in range(RETRIES):
         try:
             return fn()
-        except Exception as e:                      # URLError / ssl / socket / HTTPError 都吃
+        except urllib.error.HTTPError:
+            # 404/422 这类确定性错误重试不可能成功，白等 50 秒；直接抛出交给调用方判断
+            raise
+        except Exception as e:                      # URLError / ssl / socket / DNS 抖动才重试
             last = e
             print("    %s 第 %d/%d 次失败：%s" % (what, i + 1, RETRIES, str(e)[:80]))
             time.sleep(5 * (i + 1))
@@ -313,7 +316,6 @@ for path in (normal, python_apk, manifest):
 if failed:
     print("    有资产未上传成功：", ", ".join(failed))
     print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
-PY
 PY
 else
   warn "跳过 GitHub Release（无 token）"
