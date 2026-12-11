@@ -13,23 +13,15 @@
     <string name="commercial_config_public_key"></string>
     <string name="about_content">Star River TV
 
-A customized Android TV player, forked from the open-source TVBox family (AGPL-3.0). Distributed by sideloading.
+A customized Android TV player forked from the open-source TVBox family, released under AGPL-3.0 and derived from the Summer TV fork.
 
-Content notice: this app only provides a player, playback control and configuration management. It ships with no content sources at all - no on-demand site APIs, no parse endpoints, no live-stream addresses, no remote spider jar. You supply your own configuration address under About - Configuration address, and the app remembers it. Everything you load points to third-party services that this project neither operates nor endorses.
+Content: this is only a player. It produces, stores and distributes no video content, and ships with no content sources. On-demand sites, parse endpoints and live streams all come from the configuration you supply and point to third-party services this project neither operates nor endorses.
 
-Privacy: no third-party advertising, analytics, payment or push SDK is bundled, and no Advertising ID permission is requested. This build contains no ads, no analytics and no remote commercial configuration - the monetization layer added by the upstream fork was removed entirely. Nothing about your usage leaves the device.
+Privacy: no advertising, analytics, payment or push SDKs, no advertising ID, and no usage data leaves the device. Configuration, history, favourites, playback preferences and crash logs stay local; to rank playable sources first, the app also records per-site and per-line start results, timings and probed quality locally, and never uploads them.
 
-Douban: the home Featured pick and poster wall request Douban public endpoints for trending lists, synopses and posters, without any account or device identifier.
+Network: home rankings and posters use Douban public endpoints without account or device identifiers; update checks go over HTTPS (jsDelivr and GitHub Releases) and can be triggered manually below; only when the network returns FakeIP addresses for media domains does the app query a public DoH resolver for the real address.
 
-Conditional public DoH: if your network returns transparent-proxy FakeIP addresses (198.18.0.0/15) for media domains, the app queries Alibaba (223.5.5.5) or Tencent (1.12.12.12) public DoH on demand to resolve real CDN addresses, falling back to system DNS if direct connection fails. Normal networks make no extra DoH requests.
-
-Updates: this build performs no update check over the network.
-
-Local quality stats: to rank playable sources first, the app records per-site and per-line start success, failures, probed video quality tier, start time, and per-work wrong-source exclusions on this device only. None of it is uploaded.
-
-Local data such as configuration, playback preferences, history, favourites, cache and crash logs stays on this device and is not uploaded automatically.
-
-Open source: based on CatVodTVOfficial/TVBoxOSC and takagen99/Box, via the Summer TV fork, licensed under AGPL-3.0. Recipients of this build are entitled to the corresponding complete source code. See LICENSE and NOTICE.md.</string>
+Open source: based on CatVodTVOfficial/TVBoxOSC and takagen99/Box, via the Summer TV fork. Recipients of this build are entitled to the complete corresponding source code; see LICENSE and NOTICE.md.</string>
     <string name="vod_wrong_source">Wrong Src</string>
     <string name="about_player">Player core: %1$s</string>
     <string name="about_version">Version: v%1$s</string>

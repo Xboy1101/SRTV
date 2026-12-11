@@ -94,7 +94,7 @@
             android:textSize="@dimen/st_text_body" />
 
 
-        <!-- 手动检查更新：读取 GitHub Releases 上的 update.json -->
+        <!-- 手动检查更新：主渠道 jsDelivr，兜底 GitHub Releases（均 HTTPS），见 UpdateChecker -->
         <TextView
             android:id="@+id/aboutUpdate"
             android:layout_width="wrap_content"
