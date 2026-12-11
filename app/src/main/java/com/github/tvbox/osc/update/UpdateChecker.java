@@ -17,7 +17,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * 应用内更新检查：读取 GitHub Releases 上的 update.json，判断是否有新版本。
+ * 应用内更新检查：读取 SRTV 仓库根目录的 update.json（经 jsDelivr 分发，全程 HTTPS），判断是否有新版本。
  *
  * <p>只做检查，不下载、不安装 APK（v1.0.20 起由用户用浏览器下载后自行安装）。
  * 使用独立的 OkHttpClient 走系统信任链，不复用信任所有证书的全局 OkGo 客户端。
@@ -62,39 +62,63 @@ public final class UpdateChecker {
         return client;
     }
 
+    /** 单渠道检查（兼容旧调用） */
     public static void check(final String endpoint, final Callback callback) {
-        if (endpoint == null || !(endpoint.startsWith("https://") || endpoint.startsWith("http://"))) {
+        check(endpoint, null, callback);
+    }
+
+    /**
+     * 双渠道检查：先主渠道（jsDelivr，HTTPS），全失败再试兜底渠道（GitHub Release 的 latest/download，
+     * 由 {@link UpdateMirrors} 自动套加速镜像）。两者都是 HTTPS，避免清单被明文劫持后伪造 sha256。
+     */
+    public static void check(final String primary, final String fallback, final Callback callback) {
+        final java.util.List<String> endpoints = new java.util.ArrayList<>(2);
+        if (primary != null && (primary.startsWith("https://") || primary.startsWith("http://"))) {
+            endpoints.add(primary);
+        }
+        if (fallback != null && !fallback.equals(primary)
+                && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+            endpoints.add(fallback);
+        }
+        if (endpoints.isEmpty()) {
             MAIN.post(callback::onNoUpdate);
             return;
         }
         IO.execute(() -> {
             UpdateInfo info = null;
-            // 404 表示还没有发布任何 Release，属于"没有新版本"；所有源都连不上才算检查失败
+            // 所有渠道都连不上才算检查失败；任一渠道回了合法的清单、或明确 404，都算"检查成功"
             boolean failed = true;
-            for (String prefix : UpdateMirrors.candidates(endpoint)) {
-                try {
-                    // update.json 托管在 GitHub Releases（latest/download 会 302 到 GitHub 的文件 CDN）
-                    Request request = new Request.Builder().url(prefix + endpoint).get().build();
-                    try (Response response = client().newCall(request).execute()) {
-                        ResponseBody body = response.body();
-                        if (response.isSuccessful() && body != null) {
-                            UpdateInfo parsed = new Gson().fromJson(body.string(), UpdateInfo.class);
-                            if (parsed != null && parsed.versionCode > 0) {
-                                parsed.selectVariant(BuildConfig.FLAVOR);
-                                info = parsed;
+            for (String endpoint : endpoints) {
+                for (String prefix : UpdateMirrors.candidates(endpoint)) {
+                    try {
+                        Request request = new Request.Builder().url(prefix + endpoint).get().build();
+                        try (Response response = client().newCall(request).execute()) {
+                            ResponseBody body = response.body();
+                            if (response.isSuccessful() && body != null) {
+                                UpdateInfo parsed = new Gson().fromJson(body.string(), UpdateInfo.class);
+                                if (parsed != null && parsed.versionCode > 0) {
+                                    parsed.selectVariant(BuildConfig.FLAVOR);
+                                    if (parsed.isValid()) {
+                                        info = parsed;
+                                        failed = false;
+                                        UpdateMirrors.remember(prefix);
+                                        break;
+                                    }
+                                    // 不合法的 update.json：记一笔，继续试下一个源
+                                    LOG.e("Update check: invalid update.json via " + (prefix.isEmpty() ? "direct" : prefix));
+                                }
+                            } else if (response.code() == 404 && prefix.isEmpty()) {
+                                // 该渠道明确 404：还没有发布过清单，不必再试它的镜像，换下一个渠道
                                 failed = false;
-                                UpdateMirrors.remember(prefix);
                                 break;
                             }
-                        } else if (response.code() == 404 && prefix.isEmpty()) {
-                            // GitHub 直连明确返回 404：还没有任何 Release，不必再试镜像
-                            failed = false;
-                            break;
                         }
+                    } catch (Throwable th) {
+                        LOG.e("Update check failed via " + (prefix.isEmpty() ? "direct" : prefix) + ": " + th.getMessage());
                     }
-                } catch (Throwable th) {
-                    LOG.e("Update check failed via " + (prefix.isEmpty() ? "github" : prefix) + ": " + th.getMessage());
                 }
+                // 本渠道已得出结论（拿到合法清单，或明确 404）就不再试下一个渠道
+                if (info != null || !failed) break;
             }
             final UpdateInfo result = info;
             final boolean checkFailed = failed;

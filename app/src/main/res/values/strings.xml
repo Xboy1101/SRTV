@@ -6,7 +6,10 @@
     <string name="commercial_config_url"></string>
     <string name="commercial_config_pin_primary" translatable="false"></string>
     <string name="commercial_config_pin_backup" translatable="false"></string>
-    <string name="update_check_url">http://8.137.59.94/apk/update.json</string>
+    <!-- 主渠道：jsDelivr 分发本仓库根目录的 update.json（HTTPS，国内可达） -->
+    <string name="update_check_url" translatable="false">https://cdn.jsdelivr.net/gh/Xboy1101/starriver-tv@main/update.json</string>
+    <!-- 兜底渠道：GitHub Release 的 latest/download（HTTPS，UpdateMirrors 会自动套加速镜像） -->
+    <string name="update_check_url_fallback" translatable="false">https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json</string>
     <string name="commercial_config_public_key"></string>
     <string name="about_content">Star River TV
 

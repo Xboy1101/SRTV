@@ -5,7 +5,7 @@ import com.google.gson.annotations.SerializedName;
 import java.util.Map;
 
 /**
- * 更新描述文件 update.json 的结构（随每个 GitHub Release 一起上传）。
+ * 更新描述文件 update.json 的结构（由 release.sh 在每次发版时生成，提交到 SRTV 仓库根目录）。
  *
  * <p>同一版本有多个构建变体（abi × brand × mode），{@link #apks} 以 BuildConfig.FLAVOR
  * （如 arm64GenericNormal）为键给出各自的下载地址和 SHA-256；顶层 apkUrl / sha256

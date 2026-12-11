@@ -59,6 +59,7 @@ import org.greenrobot.eventbus.ThreadMode;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -128,7 +129,10 @@ public class FastSearchActivity extends BaseActivity {
                 }
             } catch (Throwable ignored) {
             }
-            OkGo.getInstance().cancelTag("search");
+            try {
+                OkGo.getInstance().cancelTag("search");
+            } catch (Throwable ignored) {
+            }
             // 搜索结束：把节流中的站点质量记录强制落盘一次
             SiteQualityStore.flush();
             if (streamFilter != null) {
@@ -178,14 +182,42 @@ public class FastSearchActivity extends BaseActivity {
 
     private List<Runnable> pauseRunnable = null;
 
+    /**
+     * 搜索任务参数映射（V13）：shutdownNow() 返回的就是当初提交的同一 Runnable 对象，
+     * 按对象身份查回 (sourceKey, query)，供 onResume 用新代际号重发。只在主线程读写。
+     */
+    private final IdentityHashMap<Runnable, String[]> searchTaskParams = new IdentityHashMap<>();
+
     @Override
     protected void onResume() {
         super.onResume();
         if (pauseRunnable != null && pauseRunnable.size() > 0) {
+            // V13：先把代际号加一——被 shutdownNow 中断的旧任务随后补发的完成事件带旧号，
+            // 会被 refresh() 的 serial 检查丢弃，不再多扣一次计数提前收尾。
+            // 恢复的任务必须用新号重发：原 Runnable 闭包里是旧号，直接重跑会全被丢弃、计数永远到不了 0，
+            // 所以按 searchTaskParams 的映射新建 Runnable 重发。
+            final int serial = ++searchSerial;
             searchExecutorService = Executors.newFixedThreadPool(SEARCH_POOL_SIZE);
             allRunCount.set(pauseRunnable.size());
             for (Runnable runnable : pauseRunnable) {
-                searchExecutorService.execute(runnable);
+                String[] kv = searchTaskParams.get(runnable);
+                if (kv != null) {
+                    final String k = kv[0];
+                    final String query = kv[1];
+                    searchExecutorService.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                sourceViewModel.getSearch(k, query, serial);
+                            } catch (Exception e) {
+
+                            }
+                        }
+                    });
+                } else {
+                    // 理论上到不了：searchExecutorService 只接 searchResult 提交的任务
+                    searchExecutorService.execute(runnable);
+                }
             }
             pauseRunnable.clear();
             pauseRunnable = null;
@@ -490,8 +522,8 @@ public class FastSearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
-            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾
-            if (event.serial != 0 && event.serial != searchSerial) return;
+            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾（不再放行 serial == 0）
+            if (event.serial != searchSerial) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -565,6 +597,7 @@ public class FastSearchActivity extends BaseActivity {
             searchAdapter.setNewData(new ArrayList<>());
             searchAdapterFilter.setNewData(new ArrayList<>());
             allRunCount.set(0);
+            searchTaskParams.clear();
         }
         searchExecutorService = Executors.newFixedThreadPool(SEARCH_POOL_SIZE);
         List<SourceBean> searchRequestList = new ArrayList<>();
@@ -607,7 +640,7 @@ public class FastSearchActivity extends BaseActivity {
             return false;
         }
         for (final String[] task : tasks) {
-            searchExecutorService.execute(new Runnable() {
+            final Runnable job = new Runnable() {
                 @Override
                 public void run() {
                     try {
@@ -616,7 +649,10 @@ public class FastSearchActivity extends BaseActivity {
 
                     }
                 }
-            });
+            };
+            // V13：登记任务参数，供 onResume 恢复时用新代际号重发
+            searchTaskParams.put(job, task);
+            searchExecutorService.execute(job);
         }
         return true;
     }

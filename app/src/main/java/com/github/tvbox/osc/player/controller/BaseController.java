@@ -144,6 +144,14 @@ public abstract class BaseController extends BaseVideoController implements Gest
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // 与 onDetachedFromWindow() 对称：同一实例重新挂上时恢复 1 秒网速循环
+        mHandler.removeCallbacks(mRunnable);
+        mHandler.post(mRunnable);
+    }
+
+    @Override
     protected void initView() {
         super.initView();
         mAudioManager = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);

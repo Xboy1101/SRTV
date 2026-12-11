@@ -33,8 +33,10 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
 
 public class JsSpider extends Spider {
@@ -46,24 +48,33 @@ public class JsSpider extends Spider {
     private final String key;
     private final String api;
     private boolean cat;
+    private volatile Global global;
+    /** destroy() 已调用：之后 call() 不再提交，重复 destroy() 直接返回。 */
+    private volatile boolean destroyed = false;
+    /** 连续排队超时次数；归零条件见 call() 成功起跑处。 */
+    private final AtomicInteger consecutiveQueueTimeouts = new AtomicInteger(0);
+    /** 连续排队超时达到阈值即判定实例已死（J9），JsLoader 下次 getSpider 时丢弃重建。 */
+    private volatile boolean dead = false;
+    /** 连续排队超时多少次判定实例已死。cancel(true) 中断不了正在执行的 QuickJS，计数是唯一的熔断。 */
+    private static final int QUEUE_TIMEOUT_DEAD_THRESHOLD = 3;
 
     /**
      * 标记「当前线程就是本 spider 的 JS 线程」。
      * QuickJSContext 非线程安全，所有 JS 执行都必须在这个单线程上；
      * 判断它是为了在 JS 回调里重入 call() 时不去等自己（否则必然自死锁）。
+     * 必须是实例级：static ThreadLocal 会把 A 源 JS 线程的标记误认到 B 源 spider 上，
+     * 导致在 A 的线程上执行 B 的 QuickJSContext。
      */
-    private static final ThreadLocal<Boolean> IN_JS_THREAD = new ThreadLocal<>();
+    private volatile Thread jsThread;
 
     public JsSpider(String key, String api, Class<?> cls) throws Exception {
         this.key = "J" + MD5.encode(key);
-        // 单线程 + 线程工厂：在该线程跑任何任务之前就把标记设好，
-        // 之后由 Global 提交回来的 JS 回调也在同一线程，同样带这个标记。
+        // 单线程 + 线程工厂：线程对象本身就是 JS 线程的身份标识，
+        // 之后由 Global 提交回来的 JS 回调也在同一线程上执行。
         this.executor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(() -> {
-                IN_JS_THREAD.set(Boolean.TRUE);
-                r.run();
-            }, "js-spider-" + Math.abs(key.hashCode() % 1000));
+            Thread t = new Thread(r, "js-spider-" + Math.floorMod(key.hashCode(), 1000));
             t.setDaemon(true);
+            jsThread = t;
             return t;
         });
         this.api = api;
@@ -86,51 +97,117 @@ public class JsSpider extends Spider {
      * 单次 JS 调用的等待上限。取值沿用 SourceFetcher 的网络超时量级
      * （连接 2800ms + 读 3800ms = 6600ms），不另造一个数。
      * 原来两处 .get() 都没有超时：挂死的 JS 站会永久占住线程池里的一个线程。
+     * 排队等待与 Promise 等待共用这一个 deadline，不再两段各 6.6s。
      */
     private static final long JS_CALL_TIMEOUT_MS = 2800 + 3800;
 
-    private Object call(String func, Object... args) {
-        if (jsObject == null) return null;
+    /**
+     * 初始化（模块加载/编译）的等待上限，与单次调用超时分开：
+     * 低端盒子编译 cheerio/crypto-js 大模块可能超过 6.6s。
+     */
+    private static final long JS_INIT_TIMEOUT_MS = 15000;
 
-        // 已在 JS 线程（JS 回调里同步调用 spider 方法）：不能等自己，只有已经完成的才取结果
-        if (Boolean.TRUE.equals(IN_JS_THREAD.get())) {
+    /** 实例是否已死：连续排队超时达到阈值后由 call() 置位，JsLoader 负责丢弃重建。 */
+    public boolean isDead() {
+        return dead;
+    }
+
+    private void noteQueueTimeout(String func) {
+        int count = consecutiveQueueTimeouts.incrementAndGet();
+        if (count >= QUEUE_TIMEOUT_DEAD_THRESHOLD) {
+            dead = true;
+            LOG.i("JS spider 连续排队超时 " + count + " 次，判定实例已死：" + func);
+        }
+    }
+
+    /** 超时取消要取消到网络层：先停掉本次调用发出的在途请求，再取消 Future。 */
+    private void cancelPendingNetwork(Future<Object> pending) {
+        try {
+            if (global != null) global.cancelCallsFor(pending);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Object call(String func, Object... args) {
+        if (destroyed || dead || jsObject == null) return null;
+
+        // 已在 JS 线程（JS 回调里同步调用 spider 方法）：不能等自己，只有已经完成的才取结果。
+        // 注意：JS 回调内调用 spider 异步方法是不支持的——异步 JS 在这里等不到结果，只能返回 null。
+        if (Thread.currentThread() == jsThread) {
             try {
                 Future<Object> inline = Async.run(jsObject, func, args);
-                return inline.isDone() ? inline.get() : null;
+                if (inline.isDone()) return inline.get();
+                LOG.i("JS 重入调用异步未完成，返回 null：" + func + "（JS 回调内调用 spider 异步方法是不支持的）");
+                return null;
             } catch (Throwable t) {
                 LOG.i("JS 重入调用失败：" + t);
                 return null;
             }
         }
 
-        final java.util.concurrent.atomic.AtomicReference<Future<Object>> holder =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
-
+        // 单一 deadline：排队 + Promise 等待共用 JS_CALL_TIMEOUT_MS。
+        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(JS_CALL_TIMEOUT_MS);
+        final Future<Future<Object>> submitted;
         try {
             // JS 必须在 executor 上执行（QuickJSContext 非线程安全）；
             // 但**等待必须留在调用线程**——原来把等待提交到同一个 executor，
             // 而 _http 的 complete 回调（Global.getCallback）也要排进这个 executor，
             // 结果回调永远轮不上，Promise 永远不会完成：用 _http complete 的站每次必等满超时。
-            executor.execute(() -> {
+            // 用 submit(Callable) 拿 Future，排队超时即可取消，避免孤儿 JS 照常执行。
+            submitted = executor.submit(() -> {
                 try {
-                    holder.set(Async.run(jsObject, func, args));
-                } catch (Throwable t) {
-                    LOG.i("JS 调用提交失败：" + t);
+                    return Async.run(jsObject, func, args);
                 } finally {
-                    started.countDown();
+                    // cancel(true) 发出的中断 QuickJS 不响应，中断标志会残留在 executor 线程上；
+                    // 任务结束时清掉，避免污染下一个任务的 Future.get()。
+                    Thread.interrupted();
                 }
             });
-            if (!started.await(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+        } catch (RejectedExecutionException e) {
+            LOG.i("JS 调用提交失败（executor 已关闭）：" + func);
+            return null;
+        }
+        final Future<Object> pending;
+        try {
+            long remain = deadlineNanos - System.nanoTime();
+            if (remain <= 0) {
+                submitted.cancel(true);
+                noteQueueTimeout(func);
                 LOG.i("JS 调用排队超时（" + JS_CALL_TIMEOUT_MS + "ms）：" + func);
                 return null;
             }
-            Future<Object> pending = holder.get();
-            if (pending == null) return null;
-            return pending.get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            pending = submitted.get(remain, TimeUnit.NANOSECONDS);
         } catch (TimeoutException te) {
-            Future<Object> pending = holder.get();
-            if (pending != null) pending.cancel(true);
+            // 排队超时：任务尚未开始时 cancel(true) 可阻止其执行；
+            // 已开始执行的任务 cancel(true) 中断不了 QuickJS（见 J9），但至少能撤掉排队中的任务。
+            submitted.cancel(true);
+            noteQueueTimeout(func);
+            LOG.i("JS 调用排队超时（" + JS_CALL_TIMEOUT_MS + "ms）：" + func);
+            return null;
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            submitted.cancel(true);
+            LOG.i("JS 调用被中断：" + func);
+            return null;
+        } catch (ExecutionException | RuntimeException e) {
+            LOG.i("JS 调用异常：" + e);
+            return null;
+        }
+        // 任务已起跑：executor 线程还活着，连续排队超时计数清零。
+        consecutiveQueueTimeouts.set(0);
+        if (pending == null) return null;
+        try {
+            long remain = deadlineNanos - System.nanoTime();
+            if (remain <= 0) {
+                cancelPendingNetwork(pending);
+                pending.cancel(true);
+                LOG.i("JS 调用超时（" + JS_CALL_TIMEOUT_MS + "ms），跳过本次调用：" + func);
+                return null;
+            }
+            return pending.get(remain, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException te) {
+            cancelPendingNetwork(pending);
+            pending.cancel(true);
             LOG.i("JS 调用超时（" + JS_CALL_TIMEOUT_MS + "ms），跳过本次调用：" + func);
             return null;
         } catch (InterruptedException ie) {
@@ -140,6 +217,8 @@ public class JsSpider extends Spider {
         } catch (ExecutionException | RuntimeException e) {
             LOG.i("JS 调用异常：" + e);
             return null;
+        } finally {
+            if (global != null) global.forgetPending(pending);
         }
     }
 
@@ -156,7 +235,7 @@ public class JsSpider extends Spider {
     public void init(Context context, String extend) {
         try {
             if (cat) call("init", submit(() -> cfg(extend)).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS));
-            else call("init", Json.valid(extend) ? ctx.parse(extend) : extend);
+            else call("init", submit(() -> Json.valid(extend) ? ctx.parse(extend) : extend).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS));
         }catch (Exception e){
 
         }
@@ -257,10 +336,36 @@ public class JsSpider extends Spider {
 
     @Override
     public void destroy() {
-        submit(() -> {
-            executor.shutdownNow();
-            ctx.destroy();
-        });
+        if (destroyed) return;
+        destroyed = true;
+        try {
+            executor.submit(() -> {
+                try {
+                    // 先拒绝新任务；单线程队列 FIFO：此前已提交的回调都在本任务之前执行完毕。
+                    executor.shutdown();
+                    // 注意：本任务就跑在该 executor 上，awaitTermination 等不到自身结束，
+                    // 这里只作短暂等待；真正的排空保证来自 shutdown() + FIFO 顺序。
+                    // 不要在这里对自己调 shutdownNow()。
+                    executor.awaitTermination(1000, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                } catch (RuntimeException ignored) {
+                }
+                try {
+                    if (global != null) global.close();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    if (ctx != null) ctx.destroy();
+                } catch (Throwable ignored) {
+                }
+                jsObject = null;
+            });
+        } catch (RejectedExecutionException e) {
+            LOG.i("JS destroy 提交失败（executor 已关闭）");
+        } catch (RuntimeException e) {
+            LOG.i("JS destroy 提交异常：" + e);
+        }
     }
 
     private static final String SPIDER_STRING_CODE = "import * as spider from '%s'\n\n" +
@@ -274,7 +379,8 @@ public class JsSpider extends Spider {
             "    }\n" +
             "}";
     private void initializeJS() throws Exception {
-        submit(() -> {
+        try {
+            submit(() -> {
             if (ctx == null) createCtx();
             if (dex != null) createDex();
 
@@ -304,7 +410,36 @@ public class JsSpider extends Spider {
             }
             jsObject = (JSObject) ctx.get(ctx.getGlobalObject(), key);
             return null;
-        }).get(JS_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        }).get(JS_INIT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+            submitCleanupAfterFailedInit();
+            throw ie;
+        } catch (ExecutionException | TimeoutException e) {
+            submitCleanupAfterFailedInit();
+            throw e;
+        }
+    }
+
+    /**
+     * 初始化失败后的清理：构造器即将抛错、实例被丢弃，
+     * 后台初始化任务跑完后销毁 ctx、停掉 Timer、关闭 executor，避免 executor 线程 + ctx + Timer 泄漏。
+     * 清理任务排在初始化任务之后（单线程 FIFO），初始化若已卡住则清理同样等它跑完才执行。
+     */
+    private void submitCleanupAfterFailedInit() {
+        try {
+            executor.execute(() -> {
+                try {
+                    if (global != null) global.close();
+                    if (ctx != null) ctx.destroy();
+                } catch (Throwable ignored) {
+                } finally {
+                    executor.shutdownNow();
+                }
+            });
+        } catch (RuntimeException ignored) {
+            // executor 已关闭：无任务可清理
+        }
     }
 
     public static byte[] byteFF(byte[] bytes) {
@@ -354,7 +489,8 @@ public class JsSpider extends Spider {
             }
         });
 
-        ctx.getGlobalObject().bind(new Global(executor));
+        global = new Global(executor);
+        ctx.getGlobalObject().bind(global);
 
         JSObject local = ctx.createJSObject();
         ctx.getGlobalObject().set("local", local);
@@ -407,20 +543,6 @@ public class JsSpider extends Spider {
                 }
             }
         });
-    }
-
-    private String getContent() {
-        String global = "globalThis." + key;
-        String content = FileUtils.loadModule(api);
-        if (TextUtils.isEmpty(content)) {return null;}
-        if (content.contains("__jsEvalReturn")) {
-            ctx.evaluate("req = http");
-            return content.concat(global).concat(" = __jsEvalReturn()");
-        } else if (content.contains("__JS_SPIDER__")) {
-            return content.replace("__JS_SPIDER__", global);
-        } else {
-            return content.replaceAll("export default.*?[{]", global + " = {");
-        }
     }
 
     private Object[] proxy1(Map<String, String> params) {

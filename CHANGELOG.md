@@ -1,6 +1,48 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.11（34 项审计修复 + 更新渠道改 HTTPS + 签名凭据脱离脚本）
+
+本版并入外部审计（`review-v2.3.10-20261211.md`）的全部 34 项修复，并处理两件安全/基础设施问题。
+
+### 更新渠道改走 HTTPS（审计 U1）
+
+- 清单不再从明文 `http://8.137.59.94/apk/update.json` 取。现在有两条 HTTPS 渠道：
+  - **主渠道**：`https://cdn.jsdelivr.net/gh/Xboy1101/starriver-tv@main/update.json`（jsDelivr 分发本仓库根目录的清单，国内可达）；
+  - **兜底渠道**：`https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json`（随 Release 上传，`UpdateMirrors` 会自动套加速镜像）。
+- 两条都失败才报「检查更新失败」。这堵住了「中间人同时替换清单与 APK、把 sha256 改成篡改后的值」的绕过路径。
+- `release.sh` 现在每次发版都会：生成仓库根 `update.json`（APK 地址指向 GitHub Release 资产）→ 随提交推送 →
+  刷新 jsDelivr 缓存（`purge.jsdelivr.net`）→ 作为 Release 资产上传。
+- 自建服务器那份清单仍保留（内网/离线场景），但应用不再查它。
+
+### 签名凭据不再写在脚本里（安全）
+
+- `scripts/release.sh` 曾把 keystore 的 storePassword / keyPassword 写死，而仓库是公开的。
+  现已改为从 `keystore/signing.env`（被 `.gitignore` 的 `/keystore/` 忽略）或环境变量读取，缺失时报错退出。
+- keystore 密码已轮换（旧密码作废）。**证书与密钥材料未变，签名指纹仍是 `375dae37…`，老版本可直接覆盖升级。**
+
+### 审计修复清单（34 项）
+
+- **更新流程 U2–U8**：`release.sh` 重试不再重试确定性 HTTP 错误（404/422 立即失败，不再白等 50 秒）；
+  上传/建 Release 失败改为非零退出；「连不上 GitHub」文案改为「连不上更新服务器」；
+  强制更新按返回键不再能绕过；`update.json` 损坏时报「检查失败」而不是谎报「已是最新」；
+  `RefreshEvent` 注释乱码与行尾修正；`BaseController`/`VodController` 补 `onAttachedToWindow()` 恢复定时器。
+- **JsSpider J1–J13**：`destroy()` 加幂等标志并用 `shutdown()` 排空（消除 use-after-destroy）；
+  JS 线程标记改为实例级（消除跨源误判）；重入异步调用改为记日志返回 null；
+  排队与 Promise 等待共用单一 deadline（单次上限回到 6.6s，不再 13.2s/19.8s/26.4s）；
+  排队超时用 `submit()/cancel(true)` 撤掉孤儿任务；超时取消打通到网络层（每请求级 `Call.cancel()`）；
+  `init` 的 `ctx.parse` 移进 executor；初始化超时单列 15s 并在失败时清理 ctx/executor；
+  连续排队超时 3 次判定实例已死并交由 JsLoader 重建；`Global` 的 `Timer` 改守护线程且可关闭；
+  线程名用 `floorMod`；删除死代码 `getContent()`；`Async` 注册 reject 回调（Promise reject 不再等满超时）。
+- **搜索与详情 V1–V12**：`PlayFragment` 嗅探重试与两处 `loadedUrls` 竞态加判空（本轮 ConcurrentHashMap 引入的空指针）；
+  `DetailActivity` 详情请求加代际号、Room 回调加生命周期与「本轮对象」校验（防旧轮回调覆盖新详情）；
+  快搜失败事件改发 `TYPE_QUICK_SEARCH_RESULT`（原来错发普通搜索事件，会提前结束后台搜索）；
+  `ApiConfig` 各数组字段先 `isJsonArray()` 再取（字段类型错不再拖垮整份配置）；
+  `getSearch` type-3 改用共用守护线程池；`FastSearchActivity` 截止里的 `cancelTag` 加 try/catch；
+  `TYPE_SET_DANMU_SETTINGS` 由 18 改为 19（与 `TYPE_PROXYS_CHANGE` 撞值的真实串线 bug）。
+
+验证：编译 + release 构建通过；单元测试 25 个测试类 / 122 用例全通过。**真机未验证。**
+
 ## v2.3.10（应用内下载安装更新，部分电视没有浏览器也能升级）
 
 起因：部分电视调不起浏览器，原来「发现新版本 → 用浏览器打开下载页」这条路走不通。

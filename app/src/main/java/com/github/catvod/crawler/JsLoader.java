@@ -31,8 +31,14 @@ public class JsLoader {
 
     public static void destroy() {
         for (Spider spider : spiders.values()){
-            spider.cancelByTag();
-            spider.destroy();
+            try {
+                spider.cancelByTag();
+            } catch (Throwable ignored) {
+            }
+            try {
+                spider.destroy();
+            } catch (Throwable ignored) {
+            }
         }
     }
     public void clear() {
@@ -140,8 +146,18 @@ public class JsLoader {
 
     public Spider getSpider(String key, String api, String ext, String jar) {
         if (spiders.containsKey(key)){
-            Log.i("JSLoader", "echo-getSpider cached");
-            return spiders.get(key);
+            Spider cached = spiders.get(key);
+            if (cached instanceof JsSpider && ((JsSpider) cached).isDead()) {
+                // 连续排队超时已判定实例已死（见 JsSpider J9）：丢弃重建
+                spiders.remove(key, cached);
+                try {
+                    cached.destroy();
+                } catch (Throwable ignored) {
+                }
+            } else {
+                Log.i("JSLoader", "echo-getSpider cached");
+                return cached;
+            }
         }
         Class<?> classLoader = null;
         if (!jar.isEmpty()) {
@@ -159,7 +175,8 @@ public class JsLoader {
             spiders.put(key, sp);
             return sp;
         } catch (Throwable th) {
-            LOG.i("echo-getSpider-error "+th.getMessage());
+            // LOG 没有 w 方法：构造失败（源会静默变空源）按错误记，带上异常类以区分初始化超时与构造超时
+            LOG.e("echo-getSpider-error: " + th);
         }
         return new SpiderNull();
     }

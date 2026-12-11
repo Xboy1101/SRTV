@@ -1795,6 +1795,7 @@ public class PlayFragment extends BaseLazyFragment {
 
     void autoRetryFromLoadFoundVideoUrls() {
         String videoUrl = loadFoundVideoUrls.poll();
+        if (videoUrl == null) return;
         HashMap<String, String> header = loadFoundVideoUrlsHeader.get(videoUrl);
         playUrl(videoUrl, header);
     }
@@ -2612,11 +2613,12 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             boolean ad;
-            if (!loadedUrls.containsKey(url)) {
+            Boolean cachedAd = loadedUrls.get(url);
+            if (cachedAd == null) {
                 ad = AdBlocker.isAd(url);
                 cacheLoadedUrl(url, ad);
             } else {
-                ad = loadedUrls.get(url);
+                ad = cachedAd;
             }
 
             if (!ad) {
@@ -2627,6 +2629,7 @@ public class PlayFragment extends BaseLazyFragment {
                     LOG.i("loadFoundVideoUrl:" + url);
                     if (loadFoundCount.incrementAndGet() == 1) {
                         url = loadFoundVideoUrls.poll();
+                        if (url == null) return null;
                         mHandler.removeMessages(100);
                         String cookie = CookieManager.getInstance().getCookie(url);
                         if (!TextUtils.isEmpty(cookie))
@@ -2789,11 +2792,12 @@ public class PlayFragment extends BaseLazyFragment {
             }
 
             boolean ad;
-            if (!loadedUrls.containsKey(url)) {
+            Boolean cachedAd = loadedUrls.get(url);
+            if (cachedAd == null) {
                 ad = AdBlocker.isAd(url);
                 cacheLoadedUrl(url, ad);
             } else {
-                ad = loadedUrls.get(url);
+                ad = cachedAd;
             }
             if (!ad) {
 
@@ -2815,6 +2819,7 @@ public class PlayFragment extends BaseLazyFragment {
                     if (loadFoundCount.incrementAndGet() == 1) {
                         mHandler.removeMessages(100);
                         url = loadFoundVideoUrls.poll();
+                        if (url == null) return null;
                         String cookie = CookieManager.getInstance().getCookie(url);
                         if (!TextUtils.isEmpty(cookie))
                             webHeaders.put("Cookie", " " + cookie);//携带cookie

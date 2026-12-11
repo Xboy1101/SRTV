@@ -364,6 +364,17 @@ public class VodController extends BaseController {
     }
 
     @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // 与 onDetachedFromWindow() 对称：同一实例重新挂上时恢复自循环定时器；
+        // mHideBottomRunnable / lockRunnable / mUpdateLayout 是一次性延时任务，由 showBottom() / showLockView() 等 UI 事件重新触发，这里不重挂
+        mHandler.removeCallbacks(mTimeRunnable);
+        mHandler.post(mTimeRunnable);
+        mHandler.removeMessages(1004);
+        mHandler.sendEmptyMessageDelayed(1004, 100);
+    }
+
+    @Override
     protected void initView() {
         super.initView();
 

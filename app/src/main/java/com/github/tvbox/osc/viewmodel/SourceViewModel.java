@@ -69,6 +69,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -754,6 +755,17 @@ public class SourceViewModel extends ViewModel {
 
     // detailContent
     public void getDetail(String sourceKey, String urlid) {
+        getDetail(sourceKey, urlid, 0);
+    }
+
+    /** 详情失败结果：用带代际号的空 AbsXml 代替 null，让 Observer 能丢弃旧轮次的失败 */
+    private void postDetailFailure(int serial) {
+        AbsXml empty = new AbsXml();
+        empty.detailSerial = serial;
+        detailResult.postValue(empty);
+    }
+
+    public void getDetail(String sourceKey, String urlid, final int serial) {
 
         if (urlid.startsWith("push://") && ApiConfig.get().getSource("push_agent") != null) {
             String pushUrl = urlid.substring(7);
@@ -773,7 +785,7 @@ public class SourceViewModel extends ViewModel {
     
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null) {
-            detailResult.postValue(null);
+            postDetailFailure(serial);
             Log.e("sourceBean", "get sourceBean got null, this should not be happended, maybe apiconfig get from http failed and use cache, sourceKey is " + sourceKey);
             return;
         }
@@ -808,7 +820,7 @@ public class SourceViewModel extends ViewModel {
                     } catch (Exception e) {
                         LOG.i("echo--getDetail--error: " + e.getMessage());
                     } finally {
-                        json(detailResult, json, sourceBean.getKey());
+                        json(detailResult, json, sourceBean.getKey(), serial);
                         executor.shutdown();
                     }
                 }
@@ -820,16 +832,16 @@ public class SourceViewModel extends ViewModel {
             withFixedExtend(sourceBean.getExt(), new ExtendReady() {
                 @Override
                 public void onReady(String extend) {
-                    sendDetailRequest(detailSite, detailId, detailType, extend);
+                    sendDetailRequest(detailSite, detailId, detailType, extend, serial);
                 }
             });
         } else {
-            detailResult.postValue(null);
+            postDetailFailure(serial);
         }
     }
 
     /** 站点详情请求（从 getDetail 抽出：extend 就绪后再发，主线程不再等 5 秒） */
-    private void sendDetailRequest(final SourceBean sourceBean, final String id, final int type, String extend) {
+    private void sendDetailRequest(final SourceBean sourceBean, final String id, final int type, String extend, final int serial) {
             com.lzy.okgo.request.GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
                     .tag("detail")
                     .params("ac", type == 0 ? "videolist" : "detail")
@@ -852,22 +864,35 @@ public class SourceViewModel extends ViewModel {
                         public void onSuccess(Response<String> response) {
                             if (type == 0) {
                                 String xml = response.body();
-                                xml(detailResult, xml, sourceBean.getKey());
+                                xml(detailResult, xml, sourceBean.getKey(), serial);
                             } else {
                                 String json = response.body();
                                 LOG.i(json);
-                                json(detailResult, json, sourceBean.getKey());
+                                json(detailResult, json, sourceBean.getKey(), serial);
                             }
                         }
 
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            json(detailResult, "", sourceBean.getKey());
+                            json(detailResult, "", sourceBean.getKey(), serial);
                         }
                     });
     }
     // searchContent
+    /**
+     * type-3 搜索共用池（V10）：缓存线程池，线程 60s 空闲后自动回收；守护线程，不阻塞进程退出。
+     * 多个 type-3 搜索并发时各占一个线程，不会像共用单线程池那样排队等到超时。
+     */
+    private static final ExecutorService type3SearchPool = Executors.newCachedThreadPool(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "type3-search");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
     public void getSearch(String sourceKey, String wd) {
         getSearch(sourceKey, wd, 0);
     }
@@ -886,8 +911,9 @@ public class SourceViewModel extends ViewModel {
         if (type == 3) {
             // 与 getSort/getDetail 的 type-3 对齐：包进带超时的 Future，避免挂死的 jar 爬虫
             // 永久占住搜索线程（池耗尽后搜索整体停摆）。超时按失败分支发完成事件，保证计数扣减。
-            ExecutorService executor = Executors.newSingleThreadExecutor();
-            Future<String> future = executor.submit(new Callable<String>() {
+            // V10：复用共用缓存池，不再每次新建单线程池——不响应中断的爬虫滞留的线程 60s 空闲后回收，
+            // 守护线程也不阻塞进程退出；共用池永不 shutdown，不要在 finally 里关它。
+            Future<String> future = type3SearchPool.submit(new Callable<String>() {
                 @Override
                 public String call() throws Exception {
                     Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -899,15 +925,10 @@ public class SourceViewModel extends ViewModel {
                 search = future.get(15, TimeUnit.SECONDS);
             } catch (TimeoutException e) {
                 e.printStackTrace();
+                LOG.i("type-3 search timeout, spider may not respond to interrupt: " + sourceBean.getKey());
                 future.cancel(true);
             } catch (InterruptedException | ExecutionException e) {
                 e.printStackTrace();
-            } finally {
-                try {
-                    executor.shutdown();
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                }
             }
             if (!TextUtils.isEmpty(search)) {
                 json(searchResult, search, sourceBean.getKey(), serial);
@@ -1037,7 +1058,7 @@ public class SourceViewModel extends ViewModel {
                     .params("wd", wd)
                     .params("ac", "detail")
                     .params("quick", "true")
-                    .tag("search")
+                    .tag("quick_search")
                     .execute(new AbsCallback<String>() {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
@@ -1059,7 +1080,7 @@ public class SourceViewModel extends ViewModel {
                         public void onError(Response<String> response) {
                             super.onError(response);
                             // searchResult.postValue(null);
-                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
+                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
                         }
                     });
         } else {
@@ -1122,6 +1143,12 @@ public class SourceViewModel extends ViewModel {
         });
     }
     private static final ConcurrentHashMap<String, String> extendCache = new ConcurrentHashMap<>();
+    /**
+     * 在途的 extend 取回请求：同 key 的并发调用只发一次 HTTP，取回后批量分发给所有登记的回调（V9）。
+     * value 是登记的回调列表；取回后从 map 移除并快照分发，移除后新到的同 key 调用会重新成为“首个”去取
+     * （此时缓存一般已命中，getFixUrl 直接返回缓存值，不会重复发请求）。
+     */
+    private static final ConcurrentHashMap<String, List<ExtendReady>> extendInflight = new ConcurrentHashMap<>();
 
     /** extend 取回后的回调（不用 java.util.function，避免 minSdk 23 的可利用性差异） */
     private interface ExtendReady {
@@ -1141,10 +1168,21 @@ public class SourceViewModel extends ViewModel {
      */
     private void withFixedExtend(final String rawExtend, final ExtendReady next) {
         final String extend = rawExtend == null ? "" : rawExtend;
+        final String key = MD5.string2MD5(extend);
         final boolean cached = !extend.startsWith("http")
-                || extendCache.containsKey(MD5.string2MD5(extend));
+                || extendCache.containsKey(key);
         if (cached) {
             next.onReady(getFixUrl(extend));
+            return;
+        }
+        // V9 在途去重：同 key 已有请求在飞时只登记回调，不再重复发 HTTP
+        final List<ExtendReady> mine = new ArrayList<>();
+        mine.add(next);
+        List<ExtendReady> existing = extendInflight.putIfAbsent(key, mine);
+        if (existing != null) {
+            synchronized (existing) {
+                existing.add(next);
+            }
             return;
         }
         fixUrlPool.execute(() -> {
@@ -1155,7 +1193,23 @@ public class SourceViewModel extends ViewModel {
                 fixed = extend;
             }
             final String out = fixed;
-            mainHandler.post(() -> next.onReady(out));
+            List<ExtendReady> all = extendInflight.remove(key);
+            final List<ExtendReady> snapshot;
+            if (all == null) {
+                snapshot = mine;
+            } else {
+                synchronized (all) {
+                    snapshot = new ArrayList<>(all);
+                }
+            }
+            mainHandler.post(() -> {
+                for (ExtendReady cb : snapshot) {
+                    try {
+                        cb.onReady(out);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         });
     }
 
@@ -1589,6 +1643,7 @@ public class SourceViewModel extends ViewModel {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
                 if (result == detailResult) {
+                    data.detailSerial = serial;
                     data = checkPush(data);
                     checkThunder(data, 0);
                 } else {
@@ -1602,7 +1657,14 @@ public class SourceViewModel extends ViewModel {
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {
-                result.postValue(null);
+                if (result == detailResult) {
+                    // 失败也带代际号发空结果，让 Observer 能丢弃旧轮次的失败
+                    AbsXml empty = new AbsXml();
+                    empty.detailSerial = serial;
+                    result.postValue(empty);
+                } else {
+                    result.postValue(null);
+                }
             }
             return null;
         }
@@ -1640,6 +1702,7 @@ public class SourceViewModel extends ViewModel {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
                 if (result == detailResult) {
+                    data.detailSerial = serial;
                     data = checkPush(data);
                     checkThunder(data, 0);
                 } else {
@@ -1653,7 +1716,14 @@ public class SourceViewModel extends ViewModel {
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {
-                result.postValue(null);
+                if (result == detailResult) {
+                    // 失败也带代际号发空结果，让 Observer 能丢弃旧轮次的失败
+                    AbsXml empty = new AbsXml();
+                    empty.detailSerial = serial;
+                    result.postValue(empty);
+                } else {
+                    result.postValue(null);
+                }
             }
             return null;
         }

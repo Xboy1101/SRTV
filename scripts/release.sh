@@ -69,10 +69,15 @@ fi
 # ---------------------------------------------------------------- 1. 构建
 if [ "$SKIP_BUILD" = "0" ]; then
   say "构建两个变体（正式签名）"
-  export YIWANTV_RELEASE_STORE_FILE="$REPO/keystore/starriver-release.jks"
-  export YIWANTV_RELEASE_STORE_PASSWORD=5S4yB7Hq7XHu9NgALaNAhLnX
-  export YIWANTV_RELEASE_KEY_ALIAS=starriver
-  export YIWANTV_RELEASE_KEY_PASSWORD=5S4yB7Hq7XHu9NgALaNAhLnX
+  # 签名凭据不写死在本脚本里：仓库是公开的。优先级 环境变量 > keystore/signing.env
+  # （后者被 .gitignore 的 /keystore/ 忽略，绝不入库）
+  if [ -z "${YIWANTV_RELEASE_STORE_PASSWORD:-}" ] && [ -f "$REPO/keystore/signing.env" ]; then
+    set -a; . "$REPO/keystore/signing.env"; set +a
+  fi
+  [ -n "${YIWANTV_RELEASE_STORE_PASSWORD:-}" ] || die "缺少签名凭据：请在 keystore/signing.env 或环境变量里提供 YIWANTV_RELEASE_*（详见 docs/SIGNING.md）"
+  export YIWANTV_RELEASE_STORE_FILE="${YIWANTV_RELEASE_STORE_FILE:-$REPO/keystore/starriver-release.jks}"
+  export YIWANTV_RELEASE_KEY_ALIAS="${YIWANTV_RELEASE_KEY_ALIAS:-starriver}"
+  export YIWANTV_RELEASE_KEY_PASSWORD="${YIWANTV_RELEASE_KEY_PASSWORD:-$YIWANTV_RELEASE_STORE_PASSWORD}"
   for kv in "${BUILD_ENV[@]}"; do export "${kv?}"; done
 
   "$GRADLE" -p . assembleUniversalGenericNormalRelease assembleUniversalGenericPythonRelease \
@@ -113,6 +118,44 @@ say "重建 update.json（应用内更新清单）"
 "${SSH_CMD[@]}" "python3 /root/apk-update-json.py '$NOTE' --code $CODE" > /tmp/release-update.json
 grep -q "\"versionCode\": $CODE" /tmp/release-update.json || die "update.json 生成异常"
 ok "update.json 已更新（versionCode $CODE）"
+
+# 仓库根目录的 update.json：APK 指向 GitHub Release 资产（HTTPS）。
+# 主渠道 jsDelivr 读它（cdn.jsdelivr.net/gh/<repo>@main/update.json），
+# 兜底渠道读 Release 的 latest/download/update.json（同一个文件，作为资产上传）。
+# 自建服务器那份仍是 http://8.137.59.94（内网/离线可用），应用只查两条 HTTPS 渠道。
+say "生成仓库根 update.json（HTTPS 渠道用）"
+python3 - "$NORMAL" "$PYTHON" "$CODE" "$VERSION" "$NOTE" "$GH_REPO" > update.json <<'PYJSON'
+import hashlib, json, os, sys
+
+normal, python_apk, code, version, note, repo = sys.argv[1:7]
+base = "https://github.com/%s/releases/download/v%s/" % (repo, version)
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+apks = {
+    "universalGenericNormal": {"url": base + os.path.basename(normal), "sha256": sha(normal)},
+    "universalGenericPython": {"url": base + os.path.basename(python_apk), "sha256": sha(python_apk)},
+}
+info = {
+    "versionCode": int(code),
+    "versionName": version,
+    "forceUpdate": False,
+    "releaseNote": note,
+    "apkUrl": apks["universalGenericNormal"]["url"],
+    "sha256": apks["universalGenericNormal"]["sha256"],
+    "apks": apks,
+}
+sys.stdout.write(json.dumps(info, ensure_ascii=False, indent=1))
+PYJSON
+[ -s update.json ] || die "仓库根 update.json 生成失败"
+ok "仓库根 update.json 已生成（versionCode $CODE）"
 
 # ---------------------------------------------------------------- 3. 下载页
 say "更新下载页"
@@ -169,6 +212,12 @@ done
 if [ "$push_ok" = 1 ]; then
   ok "已推送 main"
   PUSHED=1
+  # jsDelivr 对 @main 有缓存（可达数小时）：推完立刻请求刷新，否则应用查到的还是旧清单
+  if curl -fsS --max-time 25 "https://purge.jsdelivr.net/gh/$GH_REPO@main/update.json" >/dev/null 2>&1; then
+    ok "jsDelivr 缓存已刷新"
+  else
+    warn "jsDelivr 缓存刷新失败（清单可能延迟数小时才生效）"
+  fi
 else
   PUSHED=0
   warn "推送失败，最后一次错误："
@@ -184,10 +233,10 @@ if [ "${PUSHED:-1}" != 1 ]; then
   warn "补推后手动执行：./scripts/release.sh --skip-build  或在 GitHub 上手工建 Release"
 elif [ -n "$TOKEN" ]; then
   say "创建 GitHub Release v$VERSION"
-  python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" <<'PY'
+  python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" "$REPO/update.json" <<'PY'
 import json, os, socket, sys, time, urllib.error, urllib.parse, urllib.request
 
-token, repo, version, note, normal, python_apk = sys.argv[1:7]
+token, repo, version, note, normal, python_apk, manifest = sys.argv[1:8]
 api = "https://api.github.com/repos/%s" % repo
 hdr = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
 RETRIES = 5
@@ -236,7 +285,7 @@ else:
 
 have = {a["name"] for a in rel.get("assets", [])}
 failed = []
-for path in (normal, python_apk):
+for path in (normal, python_apk, manifest):
     name = os.path.basename(path)
     if name in have:
         print("    已存在，跳过:", name)
@@ -248,7 +297,8 @@ for path in (normal, python_apk):
     def upload():
         req = urllib.request.Request(url, data=data, method="POST", headers={
             "Authorization": "Bearer " + token,
-            "Content-Type": "application/vnd.android.package-archive",
+            "Content-Type": ("application/json" if name.endswith(".json")
+                             else "application/vnd.android.package-archive"),
             "Content-Length": str(len(data))})
         with urllib.request.urlopen(req, timeout=900) as r:
             return json.load(r)

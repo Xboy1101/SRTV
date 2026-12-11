@@ -18,9 +18,15 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.net.URLEncoder;
 
+import java.util.List;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 import okhttp3.Call;
 import okhttp3.Callback;
@@ -33,7 +39,77 @@ public class Global {
 
     public Global(ExecutorService executor) {
         this.executor = executor;
-        this.timer = new Timer();
+        this.timer = new Timer(true);
+    }
+
+    /** 取消内部 Timer；JsSpider 销毁时调用，避免每实例泄漏一个 Timer 线程。 */
+    public void close() {
+        try {
+            timer.cancel();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 本次 call() 正在等的那一个 pending。_http 在 JS 执行期间用它把发出的 Call 登记到 pending 名下，
+     * 超时后按请求取消（见 cancelCallsFor）。同一 spider 的 executor 是单线程，
+     * _http 只会在某次 Async.run 的 function.call() 期间被调到，ThreadLocal 足以关联。
+     */
+    private static final ThreadLocal<Future<Object>> currentPending = new ThreadLocal<>();
+
+    static Future<Object> getCurrentPending() {
+        return currentPending.get();
+    }
+
+    static void setCurrentPending(Future<Object> pending) {
+        currentPending.set(pending);
+    }
+
+    static void clearCurrentPending() {
+        currentPending.remove();
+    }
+
+    /** pending -> 本次调用发出的在途 OkHttp Call（每请求级取消用，不按 tag，避免误伤其他 spider 实例）。 */
+    private final ConcurrentHashMap<Future<Object>, List<Call>> pendingCalls = new ConcurrentHashMap<>();
+    /** 非 call() 路径（setTimeout 回调、complete 回调链）发出的在途 Call。 */
+    private final Set<Call> unassociatedCalls = ConcurrentHashMap.newKeySet();
+
+    private void registerCall(Call call) {
+        Future<Object> pending = currentPending.get();
+        if (pending != null) {
+            pendingCalls.computeIfAbsent(pending, k -> new CopyOnWriteArrayList<>()).add(call);
+        } else {
+            unassociatedCalls.add(call);
+        }
+    }
+
+    private void untrackCall(Call call) {
+        Connect.untrack(call);
+        unassociatedCalls.remove(call);
+        for (List<Call> calls : pendingCalls.values()) {
+            calls.remove(call);
+        }
+    }
+
+    /**
+     * 取消某次 pending 名下所有在途请求（每请求级，不按 tag）。
+     * JsSpider.call() 在 pending 超时后先调它，再 pending.cancel(true)。
+     */
+    public void cancelCallsFor(Future<Object> pending) {
+        List<Call> calls = pendingCalls.remove(pending);
+        if (calls != null) {
+            for (Call call : calls) {
+                try {
+                    call.cancel();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** 本次调用不再等待该 pending：丢弃它名下的登记，避免已完成的 Call 残留在表里。 */
+    public void forgetPending(Future<Object> pending) {
+        pendingCalls.remove(pending);
     }
 
     @Keep
@@ -272,12 +348,16 @@ public class Global {
     }
 
     private JSObject req(String url, JSObject options) {
+        Call call = null;
         try {
             Req req = Req.objectFrom(options.toJsonObject().toString());
-            Response res = Connect.to(url, req).execute();
+            call = Connect.to(url, req);
+            Response res = call.execute();
             return Connect.success(runtime, req, res);
         } catch (Exception e) {
             return Connect.error(runtime);
+        } finally {
+            Connect.untrack(call);
         }
     }
 
@@ -287,7 +367,9 @@ public class Global {
         JSFunction complete = options.getJSFunction("complete");
         if (complete == null) return req(url, options);
         Req req = Req.objectFrom(options.toJsonObject().toString());
-        Connect.to(url, req).enqueue(getCallback(complete, req));
+        Call call = Connect.to(url, req);
+        call.enqueue(getCallback(complete, req));
+        registerCall(call);
         return null;
     }
 
@@ -307,16 +389,31 @@ public class Global {
         return new Callback() {
             @Override
             public void onResponse(@NonNull Call call, @NonNull Response res) {
-                executor.submit(() -> {
-                    complete.call(Connect.success(runtime, req, res));
-                });
+                untrackCall(call);
+                if (executor.isShutdown()) {
+                    res.close();
+                    return;
+                }
+                try {
+                    executor.submit(() -> {
+                        complete.call(Connect.success(runtime, req, res));
+                    });
+                } catch (RejectedExecutionException e) {
+                    res.close();
+                }
             }
 
             @Override
             public void onFailure(@NonNull Call call, @NonNull IOException e) {
-                executor.submit(() -> {
-                    complete.call(Connect.error(runtime));
-                });
+                untrackCall(call);
+                if (executor.isShutdown()) return;
+                try {
+                    executor.submit(() -> {
+                        complete.call(Connect.error(runtime));
+                    });
+                } catch (RejectedExecutionException ignored) {
+                    // executor 已关闭：回调无人执行；onFailure 没有 Response，无需 close
+                }
             }
         };
     }

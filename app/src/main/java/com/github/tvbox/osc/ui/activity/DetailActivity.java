@@ -164,6 +164,7 @@ public class DetailActivity extends BaseActivity {
     private List<List<VodInfo.VodSeries>> uu;
     private int GroupCount;
     private int GroupIndex = 0;
+    private int detailSerial = 0;
 
     // preview : true 开启 false 关闭
     VodInfo previewVodInfo = null;
@@ -844,6 +845,8 @@ public class DetailActivity extends BaseActivity {
         sourceViewModel.detailResult.observe(this, new Observer<AbsXml>() {
             @Override
             public void onChanged(AbsXml absXml) {
+                // 丢弃旧一轮详情请求的迟到结果（代际号不符）
+                if (absXml != null && absXml.detailSerial != detailSerial) return;
                 try {
                 if (absXml != null && absXml.movie != null && absXml.movie.videoList != null && absXml.movie.videoList.size() > 0) {
                     showSuccess();
@@ -903,59 +906,68 @@ public class DetailActivity extends BaseActivity {
                         // 读完回主线程继续原来的渲染流程（下面的语句原样搬进 Runnable）。
                         final String recordKey = sourceKey;
                         final String recordVid = vodId;
+                        final VodInfo capturedVodInfo = vodInfo;
+                        final String capturedKey = sourceKey;
+                        final String capturedVid = vodId;
                         new Thread(() -> {
                             final VodInfo record = RoomDataManger.getVodInfo(recordKey, recordVid);
                             runOnUiThread(new Runnable() {
                                 @Override
                                 public void run() {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    if (vodInfo != capturedVodInfo
+                                            || !TextUtils.equals(sourceKey, capturedKey)
+                                            || !TextUtils.equals(vodId, capturedVid)) return;
                                     VodInfo vodInfoRecord = record;
                                 // 读取历史记录
                                 if (vodInfoRecord != null) {
-                                    vodInfo.playIndex = Math.max(vodInfoRecord.playIndex, 0);
-                                    vodInfo.playGroup = Math.max(vodInfoRecord.playGroup, 0);
-                                    GroupIndex = vodInfo.playGroup;
-                                    vodInfo.playGroupCount = Math.max(vodInfoRecord.playGroupCount, 0);
-                                    GroupCount = vodInfo.playGroupCount;
-                                    vodInfo.playFlag = vodInfoRecord.playFlag;
-                                    vodInfo.playerCfg = vodInfoRecord.playerCfg;
-                                    vodInfo.reverseSort = vodInfoRecord.reverseSort;
+                                    capturedVodInfo.playIndex = Math.max(vodInfoRecord.playIndex, 0);
+                                    capturedVodInfo.playGroup = Math.max(vodInfoRecord.playGroup, 0);
+                                    GroupIndex = capturedVodInfo.playGroup;
+                                    capturedVodInfo.playGroupCount = Math.max(vodInfoRecord.playGroupCount, 0);
+                                    GroupCount = capturedVodInfo.playGroupCount;
+                                    capturedVodInfo.playFlag = vodInfoRecord.playFlag;
+                                    capturedVodInfo.playerCfg = vodInfoRecord.playerCfg;
+                                    capturedVodInfo.reverseSort = vodInfoRecord.reverseSort;
                                 } else {
-                                    vodInfo.playIndex = 0;
-                                    vodInfo.playGroup = 0;
-                                    vodInfo.playFlag = null;
-                                    vodInfo.playerCfg = "";
-                                    vodInfo.reverseSort = false;
+                                    capturedVodInfo.playIndex = 0;
+                                    capturedVodInfo.playGroup = 0;
+                                    capturedVodInfo.playFlag = null;
+                                    capturedVodInfo.playerCfg = "";
+                                    capturedVodInfo.reverseSort = false;
                                 }
 
-                                if (vodInfo.reverseSort) {
-                                    vodInfo.reverse();
+                                if (capturedVodInfo.reverseSort) {
+                                    capturedVodInfo.reverse();
                                 }
 
                                 updateSortButtonText();
 
-                                if (vodInfo.playFlag == null || !vodInfo.seriesMap.containsKey(vodInfo.playFlag)) {
-                                    if (!TextUtils.isEmpty(preferredFlag) && vodInfo.seriesMap.containsKey(preferredFlag)) {
-                                        vodInfo.playFlag = preferredFlag;
+                                if (capturedVodInfo.playFlag == null || !capturedVodInfo.seriesMap.containsKey(capturedVodInfo.playFlag)) {
+                                    if (!TextUtils.isEmpty(preferredFlag) && capturedVodInfo.seriesMap.containsKey(preferredFlag)) {
+                                        capturedVodInfo.playFlag = preferredFlag;
                                     } else {
-                                        vodInfo.playFlag = (String) vodInfo.seriesMap.keySet().toArray()[0];
+                                        Object[] flags = capturedVodInfo.seriesMap.keySet().toArray();
+                                        if (flags.length == 0) return;
+                                        capturedVodInfo.playFlag = (String) flags[0];
                                     }
                                 }
 
                                 int flagScrollTo = 0;
-                                for (int j = 0; j < vodInfo.seriesFlags.size(); j++) {
-                                    VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(j);
-                                    if (flag.name.equals(vodInfo.playFlag)) {
+                                for (int j = 0; j < capturedVodInfo.seriesFlags.size(); j++) {
+                                    VodInfo.VodSeriesFlag flag = capturedVodInfo.seriesFlags.get(j);
+                                    if (flag.name.equals(capturedVodInfo.playFlag)) {
                                         flagScrollTo = j;
                                         flag.selected = true;
                                     } else
                                         flag.selected = false;
                                 }
 
-                                seriesFlagAdapter.setNewData(vodInfo.seriesFlags);
+                                seriesFlagAdapter.setNewData(capturedVodInfo.seriesFlags);
                                 mGridViewFlag.scrollToPosition(flagScrollTo);
 
                                 refreshList();
-                                startLineProbe(vodInfo, sourceKey);
+                                startLineProbe(capturedVodInfo, capturedKey);
                                 if (showPreview) {
                                     jumpToPlay();
                                     llPlayerFragmentContainer.setVisibility(View.VISIBLE);
@@ -1123,6 +1135,7 @@ public class DetailActivity extends BaseActivity {
             v.urlBean = urlBean;
         }
         AbsXml abs = new AbsXml();
+        abs.detailSerial = detailSerial;
         abs.movie = new Movie();
         abs.movie.videoList = new ArrayList<>();
         abs.movie.videoList.add(v);
@@ -1258,7 +1271,8 @@ public class DetailActivity extends BaseActivity {
             sourceKey = key;
             firstsourceKey = key;
             showLoading();
-            sourceViewModel.getDetail(sourceKey, vodId);
+            OkGo.getInstance().cancelTag("detail");
+            sourceViewModel.getDetail(sourceKey, vodId, ++detailSerial);
 
             updateCollectState();
         }

@@ -90,6 +90,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -192,15 +193,39 @@ public class SearchActivity extends BaseActivity {
 
     private List<Runnable> pauseRunnable = null;
 
+    /**
+     * 搜索任务参数映射（V13）：shutdownNow() 返回的就是当初提交的同一 Runnable 对象，
+     * 按对象身份查回 (sourceKey, query)，供 onResume 用新代际号重发。只在主线程读写。
+     */
+    private final IdentityHashMap<Runnable, String[]> searchTaskParams = new IdentityHashMap<>();
+
     @Override
     protected void onResume() {
         super.onResume();
         if (pauseRunnable != null && pauseRunnable.size() > 0) {
+            // V13：先把代际号加一——被 shutdownNow 中断的旧任务随后补发的完成事件带旧号，
+            // 会被 refresh() 的 serial 检查丢弃，不再多扣一次计数、提前收尾并 cancel() 掉刚恢复的请求。
+            // 恢复的任务必须用新号重发：原 Runnable 闭包里是旧号，直接重跑会全被丢弃、计数永远到不了 0，
+            // 所以按 searchTaskParams 的映射新建 Runnable 重发。
+            final int serial = ++searchSerial;
             allRunCount.set(pauseRunnable.size());
             if (sourceViewModel != null) {
                 sourceViewModel.initExecutor();
                 for (Runnable runnable : pauseRunnable) {
-                    sourceViewModel.execute(runnable);
+                    String[] kv = searchTaskParams.get(runnable);
+                    if (kv != null) {
+                        final String k = kv[0];
+                        final String query = kv[1];
+                        sourceViewModel.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                sourceViewModel.getSearch(k, query, serial);
+                            }
+                        });
+                    } else {
+                        // 理论上到不了：searchExecutorService 只接 searchResult 提交的任务
+                        sourceViewModel.execute(runnable);
+                    }
                 }
             }
             pauseRunnable.clear();
@@ -742,8 +767,8 @@ public class SearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
-            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾
-            if (event.serial != 0 && event.serial != searchSerial) return;
+            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾（不再放行 serial == 0）
+            if (event.serial != searchSerial) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {
@@ -894,6 +919,7 @@ public class SearchActivity extends BaseActivity {
         } finally {
             searchAdapter.setNewData(new ArrayList<>());
             allRunCount.set(0);
+            searchTaskParams.clear();
         }
 
         List<SourceBean> searchRequestList = new ArrayList<>();
@@ -937,12 +963,15 @@ public class SearchActivity extends BaseActivity {
         allRunCount.set(siteKey.size() * queries.size());
         for (final String q : queries) {
             for (final String key : siteKey) {
-                sourceViewModel.execute(new Runnable() {
+                final Runnable task = new Runnable() {
                     @Override
                     public void run() {
                         sourceViewModel.getSearch(key, q, serial);
                     }
-                });
+                };
+                // V13：登记任务参数，供 onResume 恢复时用新代际号重发
+                searchTaskParams.put(task, new String[]{key, q});
+                sourceViewModel.execute(task);
             }
         }
         return true;

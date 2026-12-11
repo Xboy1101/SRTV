@@ -16,4 +16,7 @@ public class AbsXml implements Serializable {
 
     @XStreamAlias("msg")
     public String msg;
+
+    /** 详情请求代际号：DetailActivity 凭此丢弃旧一轮迟到结果，非解析字段 */
+    public int detailSerial;
 }
