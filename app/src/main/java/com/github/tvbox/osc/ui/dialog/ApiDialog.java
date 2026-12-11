@@ -48,17 +48,22 @@ public class ApiDialog extends BaseDialog {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
+        // 目前发送方只传 String，但不加判断一旦传了别的类型，主线程直接 ClassCastException 闪退
+        if (!(event.obj instanceof String)) {
+            return;
+        }
+        String url = (String) event.obj;
         if (event.type == RefreshEvent.TYPE_API_URL_CHANGE) {
-            inputApi.setText((String) event.obj);
+            inputApi.setText(url);
         }
         if (event.type == RefreshEvent.TYPE_LIVE_URL_CHANGE) {
-            inputLive.setText((String) event.obj);
+            inputLive.setText(url);
         }
         if (event.type == RefreshEvent.TYPE_EPG_URL_CHANGE) {
-            inputEPG.setText((String) event.obj);
+            inputEPG.setText(url);
         }
         if (event.type == RefreshEvent.TYPE_PROXYS_CHANGE) {
-            inputProxy.setText((String) event.obj);
+            inputProxy.setText(url);
         }
     }
 
@@ -85,61 +90,7 @@ public class ApiDialog extends BaseDialog {
         findViewById(R.id.inputSubmit).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                String newApi = inputApi.getText().toString().trim();
-                String newLive = inputLive.getText().toString().trim();
-                String newEPG = inputEPG.getText().toString().trim();
-                String newProxyServer = inputProxy.getText().toString().trim();
-                // takagen99: Convert all to clan://localhost format
-                if (newApi.startsWith("file://")) {
-                    newApi = newApi.replace("file://", "clan://localhost/");
-                } else if (newApi.startsWith("./")) {
-                    newApi = newApi.replace("./", "clan://localhost/");
-                }
-                // 先把所有字段无条件落库，最后再回调。
-                // 调用方（关于页 / 首页）在回调里会重启进程，若像旧实现那样先回调再存直播/EPG/代理，
-                // 进程被 kill 之后这几项就丢了——表现为「只改直播源保存不成功」。
-                Hawk.put(HawkConfig.LIVE_URL, newLive);
-                if (!newLive.isEmpty()) {
-                    ArrayList<String> liveHistory = Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>());
-                    if (!liveHistory.contains(newLive))
-                        liveHistory.add(0, newLive);
-                    if (liveHistory.size() > 20)
-                        liveHistory.remove(20);
-                    Hawk.put(HawkConfig.LIVE_HISTORY, liveHistory);
-                }
-                Hawk.put(HawkConfig.EPG_URL, newEPG);
-                if (!newEPG.isEmpty()) {
-                    ArrayList<String> EPGHistory = Hawk.get(HawkConfig.EPG_HISTORY, new ArrayList<String>());
-                    if (!EPGHistory.contains(newEPG))
-                        EPGHistory.add(0, newEPG);
-                    if (EPGHistory.size() > 20)
-                        EPGHistory.remove(20);
-                    Hawk.put(HawkConfig.EPG_HISTORY, EPGHistory);
-                }
-                Hawk.put(HawkConfig.PROXY_SERVER, newProxyServer);
-
-                // 点播配置地址：留空表示回退内置默认配置（删掉 key 而不是写入空串）
-                if (newApi.isEmpty()) {
-                    Hawk.delete(HawkConfig.API_URL);
-                } else {
-                    ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
-                    if (!history.contains(newApi))
-                        history.add(0, newApi);
-                    if (history.size() > 20)
-                        history.remove(20);
-                    Hawk.put(HawkConfig.API_HISTORY, history);
-                    Hawk.put(HawkConfig.API_URL, newApi);
-                }
-
-                // 保存后立刻清空配置/直播缓存：保证这次改完就是按新配置重新拉取，
-                // 不用等缓存 TTL，也不会读到上一份列表
-                com.github.tvbox.osc.util.ConfigCacheCleaner.clearAll();
-
-                // 全部写完再通知调用方（可能重启进程）并关闭弹窗
-                if (listener != null) {
-                    listener.onchange(newApi);
-                }
-                dismiss();
+                saveAllAndNotify();
             }
         });
         findViewById(R.id.apiHistory).setOnClickListener(new View.OnClickListener() {
@@ -158,8 +109,10 @@ public class ApiDialog extends BaseDialog {
                     @Override
                     public void click(String value) {
                         inputApi.setText(value);
-                        listener.onchange(value);
                         dialog.dismiss();
+                        // 和提交按钮走同一条路：先落库（含 file:// 转换、历史记录、清缓存）
+                        // 再回调重启；旧实现只回调不落库，选完重启还是旧配置
+                        saveAllAndNotify();
                     }
 
                     @Override
@@ -185,8 +138,9 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String liveURL) {
+                        // 只填框，不落库：真正保存统一走提交按钮，
+                        // 否则没点提交就退出也会悄悄改掉直播地址，下次重启才生效
                         inputLive.setText(liveURL);
-                        Hawk.put(HawkConfig.LIVE_URL, liveURL);
                         dialog.dismiss();
                     }
 
@@ -213,8 +167,8 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String epgURL) {
+                        // 只填框，不落库：真正保存统一走提交按钮（同直播地址）
                         inputEPG.setText(epgURL);
-                        Hawk.put(HawkConfig.EPG_URL, epgURL);
                         dialog.dismiss();
                     }
 
@@ -273,6 +227,72 @@ public class ApiDialog extends BaseDialog {
         }
         tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
         ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, AutoSizeUtils.mm2px(getContext(), 300), AutoSizeUtils.mm2px(getContext(), 300)));
+    }
+
+    /**
+     * 把四个输入框的内容全部落库，清缓存，最后再回调并关闭弹窗。
+     *
+     * <p>调用方（关于页 / 首页）在回调里会重启进程，所以必须先存完再回调，
+     * 否则进程被 kill 之后改动就丢了。提交按钮和「历史记录选配置地址」
+     * 都走这一条路：后者旧实现只回调不落库，选完重启还是旧配置。
+     */
+    private void saveAllAndNotify() {
+        String newApi = inputApi.getText().toString().trim();
+        String newLive = inputLive.getText().toString().trim();
+        String newEPG = inputEPG.getText().toString().trim();
+        String newProxyServer = inputProxy.getText().toString().trim();
+        // takagen99: Convert all to clan://localhost format（只换前缀，
+        // 旧的 replace 会把地址中间出现的 file:// 也换掉）
+        if (newApi.startsWith("file://")) {
+            newApi = "clan://localhost/" + newApi.substring("file://".length());
+        } else if (newApi.startsWith("./")) {
+            newApi = "clan://localhost/" + newApi.substring(2);
+        }
+        // 先把所有字段无条件落库，最后再回调。
+        // 调用方（关于页 / 首页）在回调里会重启进程，若像旧实现那样先回调再存直播/EPG/代理，
+        // 进程被 kill 之后这几项就丢了——表现为「只改直播源保存不成功」。
+        Hawk.put(HawkConfig.LIVE_URL, newLive);
+        if (!newLive.isEmpty()) {
+            ArrayList<String> liveHistory = Hawk.get(HawkConfig.LIVE_HISTORY, new ArrayList<String>());
+            if (!liveHistory.contains(newLive))
+                liveHistory.add(0, newLive);
+            if (liveHistory.size() > 20)
+                liveHistory.remove(20);
+            Hawk.put(HawkConfig.LIVE_HISTORY, liveHistory);
+        }
+        Hawk.put(HawkConfig.EPG_URL, newEPG);
+        if (!newEPG.isEmpty()) {
+            ArrayList<String> EPGHistory = Hawk.get(HawkConfig.EPG_HISTORY, new ArrayList<String>());
+            if (!EPGHistory.contains(newEPG))
+                EPGHistory.add(0, newEPG);
+            if (EPGHistory.size() > 20)
+                EPGHistory.remove(20);
+            Hawk.put(HawkConfig.EPG_HISTORY, EPGHistory);
+        }
+        Hawk.put(HawkConfig.PROXY_SERVER, newProxyServer);
+
+        // 点播配置地址：留空表示回退内置默认配置（删掉 key 而不是写入空串）
+        if (newApi.isEmpty()) {
+            Hawk.delete(HawkConfig.API_URL);
+        } else {
+            ArrayList<String> history = Hawk.get(HawkConfig.API_HISTORY, new ArrayList<String>());
+            if (!history.contains(newApi))
+                history.add(0, newApi);
+            if (history.size() > 20)
+                history.remove(20);
+            Hawk.put(HawkConfig.API_HISTORY, history);
+            Hawk.put(HawkConfig.API_URL, newApi);
+        }
+
+        // 保存后立刻清空配置/直播缓存：保证这次改完就是按新配置重新拉取，
+        // 不用等缓存 TTL，也不会读到上一份列表
+        com.github.tvbox.osc.util.ConfigCacheCleaner.clearAll();
+
+        // 全部写完再通知调用方（可能重启进程）并关闭弹窗
+        if (listener != null) {
+            listener.onchange(newApi);
+        }
+        dismiss();
     }
 
     public void setOnListener(OnListener listener) {
