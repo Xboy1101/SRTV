@@ -158,23 +158,66 @@ $NOTE"
 else
   warn "没有需要提交的改动"
 fi
-git push origin main >/dev/null 2>&1 && ok "已推送 main" || warn "推送失败（检查凭据）"
+# 推送：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
+push_ok=0
+push_log=$(mktemp)
+for attempt in 1 2 3; do
+  if git push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git -c http.version=HTTP/1.1 push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  [ "$attempt" -lt 3 ] && sleep 5
+done
+if [ "$push_ok" = 1 ]; then
+  ok "已推送 main"
+  PUSHED=1
+else
+  PUSHED=0
+  warn "推送失败，最后一次错误："
+  tail -5 "$push_log" | sed 's/^/    /'
+  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push origin main 即可；凭据失效才需要换 token"
+fi
+rm -f "$push_log"
 
 # ---------------------------------------------------------------- 5. GitHub Release
-if [ -n "$TOKEN" ]; then
+if [ "${PUSHED:-1}" != 1 ]; then
+  # 代码没推上去就建 Release，tag 会落在远端当时还停着的旧 HEAD 上（v2.3.4 踩过：tag 指到了 v2.3.3 的提交）
+  warn "代码未推送成功，跳过创建 GitHub Release（否则 tag 会指向旧提交）"
+  warn "补推后手动执行：./scripts/release.sh --skip-build  或在 GitHub 上手工建 Release"
+elif [ -n "$TOKEN" ]; then
   say "创建 GitHub Release v$VERSION"
   python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" <<'PY'
-import json, os, sys, urllib.parse, urllib.request, urllib.error
+import json, os, socket, sys, time, urllib.error, urllib.parse, urllib.request
+
 token, repo, version, note, normal, python_apk = sys.argv[1:7]
 api = "https://api.github.com/repos/%s" % repo
 hdr = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
+RETRIES = 5
+
+
+def retry(fn, what):
+    """网络层错误重试：GitHub 从这台机器经常 SSL EOF / RemoteDisconnected / DNS 抖动。"""
+    last = None
+    for i in range(RETRIES):
+        try:
+            return fn()
+        except Exception as e:                      # URLError / ssl / socket / HTTPError 都吃
+            last = e
+            print("    %s 第 %d/%d 次失败：%s" % (what, i + 1, RETRIES, str(e)[:80]))
+            time.sleep(5 * (i + 1))
+    raise last
+
 
 def call(url, data=None, method="GET"):
-    req = urllib.request.Request(url, data=data, method=method, headers=dict(hdr, **({"Content-Type": "application/json"} if data else {})))
+    def go():
+        req = urllib.request.Request(
+            url, data=data, method=method,
+            headers=dict(hdr, **({"Content-Type": "application/json"} if data else {})))
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.load(r)
     try:
-        return json.load(urllib.request.urlopen(req, timeout=120))
+        return retry(go, "API")
     except urllib.error.HTTPError as e:
         return {"__error__": e.code, "body": e.read()[:200].decode("utf-8", "ignore")}
+
 
 tag = "v" + version
 rel = call(api + "/releases/tags/" + tag)
@@ -184,27 +227,43 @@ if "__error__" in rel:
                           "draft": False, "prerelease": False}, ensure_ascii=False).encode()
     rel = call(api + "/releases", payload, "POST")
     if "__error__" in rel:
-        print("    创建 Release 失败:", rel); sys.exit(0)
+        print("    创建 Release 失败:", rel)
+        print("    可稍后重试：./scripts/release.sh --skip-build")
+        sys.exit(0)
     print("    已创建 Release", rel["html_url"])
 else:
     print("    Release 已存在，补传缺失的资源")
 
 have = {a["name"] for a in rel.get("assets", [])}
+failed = []
 for path in (normal, python_apk):
     name = os.path.basename(path)
     if name in have:
-        print("    已存在，跳过:", name); continue
+        print("    已存在，跳过:", name)
+        continue
     data = open(path, "rb").read()
-    url = "https://uploads.github.com/repos/%s/releases/%s/assets?name=%s" % (repo, rel["id"], urllib.parse.quote(name))
-    req = urllib.request.Request(url, data=data, method="POST", headers={
-        "Authorization": "Bearer " + token,
-        "Content-Type": "application/vnd.android.package-archive",
-        "Content-Length": str(len(data))})
+    url = "https://uploads.github.com/repos/%s/releases/%s/assets?name=%s" % (
+        repo, rel["id"], urllib.parse.quote(name))
+
+    def upload():
+        req = urllib.request.Request(url, data=data, method="POST", headers={
+            "Authorization": "Bearer " + token,
+            "Content-Type": "application/vnd.android.package-archive",
+            "Content-Length": str(len(data))})
+        with urllib.request.urlopen(req, timeout=900) as r:
+            return json.load(r)
+
     try:
-        d = json.load(urllib.request.urlopen(req, timeout=900))
+        d = retry(upload, "上传 " + name)
         print("    已上传:", d["name"], "%.1f MB" % (d["size"] / 1048576))
-    except urllib.error.HTTPError as e:
-        print("    上传失败:", name, e.code, e.read()[:150].decode("utf-8", "ignore"))
+    except Exception as e:
+        print("    上传失败:", name, str(e)[:120])
+        failed.append(name)
+
+if failed:
+    print("    有资产未上传成功：", ", ".join(failed))
+    print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
+PY
 PY
 else
   warn "跳过 GitHub Release（无 token）"

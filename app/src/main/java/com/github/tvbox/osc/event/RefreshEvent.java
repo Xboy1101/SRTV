@@ -30,6 +30,13 @@ public class RefreshEvent {
     /** 播放页因失败自动换了线路或站点；obj 为 {@link PlaySwitch} */
     public static final int TYPE_PLAY_SWITCHED = 30;
 
+    /**
+     * 搜索代际号。发起搜索时由搜索页分配并透传给 SourceViewModel，
+     * 结果事件带回同一个号；页面只处理号相同的���件，旧一轮的迟到结果直接丢弃，
+     * 不再污染新一轮的 allRunCount 与收尾时机。0 表示未标记（旧调用路径）。
+     */
+    public int serial = 0;
+
     public static final class PlaySwitch {
         public final String sourceKey;
         public final String vodId;
@@ -49,5 +56,11 @@ public class RefreshEvent {
     public RefreshEvent(int type, Object obj) {
         this.type = type;
         this.obj = obj;
+    }
+
+    public RefreshEvent(int type, Object obj, int serial) {
+        this.type = type;
+        this.obj = obj;
+        this.serial = serial;
     }
 }

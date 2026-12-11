@@ -899,72 +899,84 @@ public class DetailActivity extends BaseActivity {
                         mGridView.setVisibility(View.VISIBLE);
                         mEmptyPlayList.setVisibility(View.GONE);
 
-                        VodInfo vodInfoRecord = RoomDataManger.getVodInfo(sourceKey, vodId);
-                        // 读取历史记录
-                        if (vodInfoRecord != null) {
-                            vodInfo.playIndex = Math.max(vodInfoRecord.playIndex, 0);
-                            vodInfo.playGroup = Math.max(vodInfoRecord.playGroup, 0);
-                            GroupIndex = vodInfo.playGroup;
-                            vodInfo.playGroupCount = Math.max(vodInfoRecord.playGroupCount, 0);
-                            GroupCount = vodInfo.playGroupCount;
-                            vodInfo.playFlag = vodInfoRecord.playFlag;
-                            vodInfo.playerCfg = vodInfoRecord.playerCfg;
-                            vodInfo.reverseSort = vodInfoRecord.reverseSort;
-                        } else {
-                            vodInfo.playIndex = 0;
-                            vodInfo.playGroup = 0;
-                            vodInfo.playFlag = null;
-                            vodInfo.playerCfg = "";
-                            vodInfo.reverseSort = false;
-                        }
-
-                        if (vodInfo.reverseSort) {
-                            vodInfo.reverse();
-                        }
-
-                        updateSortButtonText();
-
-                        if (vodInfo.playFlag == null || !vodInfo.seriesMap.containsKey(vodInfo.playFlag)) {
-                            if (!TextUtils.isEmpty(preferredFlag) && vodInfo.seriesMap.containsKey(preferredFlag)) {
-                                vodInfo.playFlag = preferredFlag;
-                            } else {
-                                vodInfo.playFlag = (String) vodInfo.seriesMap.keySet().toArray()[0];
-                            }
-                        }
-
-                        int flagScrollTo = 0;
-                        for (int j = 0; j < vodInfo.seriesFlags.size(); j++) {
-                            VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(j);
-                            if (flag.name.equals(vodInfo.playFlag)) {
-                                flagScrollTo = j;
-                                flag.selected = true;
-                            } else
-                                flag.selected = false;
-                        }
-
-                        seriesFlagAdapter.setNewData(vodInfo.seriesFlags);
-                        mGridViewFlag.scrollToPosition(flagScrollTo);
-
-                        refreshList();
-                        startLineProbe(vodInfo, sourceKey);
-                        if (showPreview) {
-                            jumpToPlay();
-                            llPlayerFragmentContainer.setVisibility(View.VISIBLE);
-                            llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
-                            llPlayerFragmentContainerBlock.requestFocus();
-                            toggleSubtitleTextSize();
-                        } else if (autoPlay) {
-                            // 从海报点进来：详情页数据就绪后直接起播，不用再点一次
-                            autoPlay = false;
-                            jumpToPlay();
-                        } else if (tvPlay.getVisibility() == View.VISIBLE) {
-                            // 上游 v1.0.26：数据就绪后把焦点交给「播放」按钮，避免遥控器无处可去
-                            tvPlay.post(() -> {
-                                if (!isFinishing() && getCurrentFocus() == null) {
-                                    tvPlay.requestFocus();
+                        // Room 读放到后台线程：原来在主线程同步读，详情页首帧要等这次数据库 IO。
+                        // 读完回主线程继续原来的渲染流程（下面的语句原样搬进 Runnable）。
+                        final String recordKey = sourceKey;
+                        final String recordVid = vodId;
+                        new Thread(() -> {
+                            final VodInfo record = RoomDataManger.getVodInfo(recordKey, recordVid);
+                            runOnUiThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    VodInfo vodInfoRecord = record;
+                                // 读取历史记录
+                                if (vodInfoRecord != null) {
+                                    vodInfo.playIndex = Math.max(vodInfoRecord.playIndex, 0);
+                                    vodInfo.playGroup = Math.max(vodInfoRecord.playGroup, 0);
+                                    GroupIndex = vodInfo.playGroup;
+                                    vodInfo.playGroupCount = Math.max(vodInfoRecord.playGroupCount, 0);
+                                    GroupCount = vodInfo.playGroupCount;
+                                    vodInfo.playFlag = vodInfoRecord.playFlag;
+                                    vodInfo.playerCfg = vodInfoRecord.playerCfg;
+                                    vodInfo.reverseSort = vodInfoRecord.reverseSort;
+                                } else {
+                                    vodInfo.playIndex = 0;
+                                    vodInfo.playGroup = 0;
+                                    vodInfo.playFlag = null;
+                                    vodInfo.playerCfg = "";
+                                    vodInfo.reverseSort = false;
                                 }
+
+                                if (vodInfo.reverseSort) {
+                                    vodInfo.reverse();
+                                }
+
+                                updateSortButtonText();
+
+                                if (vodInfo.playFlag == null || !vodInfo.seriesMap.containsKey(vodInfo.playFlag)) {
+                                    if (!TextUtils.isEmpty(preferredFlag) && vodInfo.seriesMap.containsKey(preferredFlag)) {
+                                        vodInfo.playFlag = preferredFlag;
+                                    } else {
+                                        vodInfo.playFlag = (String) vodInfo.seriesMap.keySet().toArray()[0];
+                                    }
+                                }
+
+                                int flagScrollTo = 0;
+                                for (int j = 0; j < vodInfo.seriesFlags.size(); j++) {
+                                    VodInfo.VodSeriesFlag flag = vodInfo.seriesFlags.get(j);
+                                    if (flag.name.equals(vodInfo.playFlag)) {
+                                        flagScrollTo = j;
+                                        flag.selected = true;
+                                    } else
+                                        flag.selected = false;
+                                }
+
+                                seriesFlagAdapter.setNewData(vodInfo.seriesFlags);
+                                mGridViewFlag.scrollToPosition(flagScrollTo);
+
+                                refreshList();
+                                startLineProbe(vodInfo, sourceKey);
+                                if (showPreview) {
+                                    jumpToPlay();
+                                    llPlayerFragmentContainer.setVisibility(View.VISIBLE);
+                                    llPlayerFragmentContainerBlock.setVisibility(View.VISIBLE);
+                                    llPlayerFragmentContainerBlock.requestFocus();
+                                    toggleSubtitleTextSize();
+                                } else if (autoPlay) {
+                                    // 从海报点进来：详情页数据就绪后直接起播，不用再点一次
+                                    autoPlay = false;
+                                    jumpToPlay();
+                                } else if (tvPlay.getVisibility() == View.VISIBLE) {
+                                    // 上游 v1.0.26：数据就绪后把焦点交给「播放」按钮，避免遥控器无处可去
+                                    tvPlay.post(() -> {
+                                        if (!isFinishing() && getCurrentFocus() == null) {
+                                            tvPlay.requestFocus();
+                                        }
+                                    });
+                                }
+                            }
                             });
-                        }
+                        }, "detail-vod-record").start();
                     } else {
                         mGridViewFlag.setVisibility(View.GONE);
                         mGridView.setVisibility(View.GONE);

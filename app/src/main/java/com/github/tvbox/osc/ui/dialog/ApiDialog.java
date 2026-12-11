@@ -48,22 +48,17 @@ public class ApiDialog extends BaseDialog {
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
-        // 目前发送方只传 String，但不加判断一旦传了别的类型，主线程直接 ClassCastException 闪退
-        if (!(event.obj instanceof String)) {
-            return;
+        if (event.type == RefreshEvent.TYPE_API_URL_CHANGE && event.obj instanceof String) {
+            inputApi.setText((String) event.obj);
         }
-        String url = (String) event.obj;
-        if (event.type == RefreshEvent.TYPE_API_URL_CHANGE) {
-            inputApi.setText(url);
+        if (event.type == RefreshEvent.TYPE_LIVE_URL_CHANGE && event.obj instanceof String) {
+            inputLive.setText((String) event.obj);
         }
-        if (event.type == RefreshEvent.TYPE_LIVE_URL_CHANGE) {
-            inputLive.setText(url);
+        if (event.type == RefreshEvent.TYPE_EPG_URL_CHANGE && event.obj instanceof String) {
+            inputEPG.setText((String) event.obj);
         }
-        if (event.type == RefreshEvent.TYPE_EPG_URL_CHANGE) {
-            inputEPG.setText(url);
-        }
-        if (event.type == RefreshEvent.TYPE_PROXYS_CHANGE) {
-            inputProxy.setText(url);
+        if (event.type == RefreshEvent.TYPE_PROXYS_CHANGE && event.obj instanceof String) {
+            inputProxy.setText((String) event.obj);
         }
     }
 
@@ -110,8 +105,7 @@ public class ApiDialog extends BaseDialog {
                     public void click(String value) {
                         inputApi.setText(value);
                         dialog.dismiss();
-                        // 和提交按钮走同一条路：先落库（含 file:// 转换、历史记录、清缓存）
-                        // 再回调重启；旧实现只回调不落库，选完重启还是旧配置
+                        // 与提交按钮走同一条保存路径：原来只回调不落库，重启后仍然是旧配置
                         saveAllAndNotify();
                     }
 
@@ -138,8 +132,7 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String liveURL) {
-                        // 只填框，不落库：真正保存统一走提交按钮，
-                        // 否则没点提交就退出也会悄悄改掉直播地址，下次重启才生效
+                        // 只填框：保存统一走提交按钮，避免「没点提交就退出也悄悄改了地址」
                         inputLive.setText(liveURL);
                         dialog.dismiss();
                     }
@@ -167,7 +160,7 @@ public class ApiDialog extends BaseDialog {
                 dialog.setAdapter(new ApiHistoryDialogAdapter.SelectDialogInterface() {
                     @Override
                     public void click(String epgURL) {
-                        // 只填框，不落库：真正保存统一走提交按钮（同直播地址）
+                        // 只填框：保存统一走提交按钮
                         inputEPG.setText(epgURL);
                         dialog.dismiss();
                     }
@@ -216,38 +209,30 @@ public class ApiDialog extends BaseDialog {
         refreshQRCode();
     }
 
-    private void refreshQRCode() {
-        String address = ControlManager.get().getAddress(false);
-        if (address == null || address.isEmpty()
-                || address.contains("127.0.0.1") || address.contains("0.0.0.0")) {
-            // 取不到局域网地址时不要把错误地址画成二维码，否则扫了也打不开
-            tvAddress.setText("未能获取局域网地址：请确认本机已连接 WiFi 或有线网络，然后重新打开本页");
-            ivQRCode.setImageBitmap(null);
-            return;
+
+    /** 只把**前缀**的 file:// 或 ./ 换成 clan://localhost/；地址中间出现的同名子串不动 */
+    private static String toClanLocal(String api) {
+        if (api.startsWith("file://")) {
+            return "clan://localhost/" + api.substring("file://".length());
         }
-        tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
-        ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, AutoSizeUtils.mm2px(getContext(), 300), AutoSizeUtils.mm2px(getContext(), 300)));
+        if (api.startsWith("./")) {
+            return "clan://localhost/" + api.substring("./".length());
+        }
+        return api;
     }
 
     /**
-     * 把四个输入框的内容全部落库，清缓存，最后再回调并关闭弹窗。
+     * 提交按钮与「点播配置历史点选」共用同一条保存路径。
      *
-     * <p>调用方（关于页 / 首页）在回调里会重启进程，所以必须先存完再回调，
-     * 否则进程被 kill 之后改动就丢了。提交按钮和「历史记录选配置地址」
-     * 都走这一条路：后者旧实现只回调不落库，选完重启还是旧配置。
+     * <p>原来历史点选只调 listener.onchange()（调用方直接重启进程），**根本没落库**，
+     * 重启后仍然是旧配置。现在先把配置/直播/EPG/代理四项无条件落库、更新历史、清缓存，
+     * 最后才回调（调用方可能重启进程）并关闭弹窗。
      */
     private void saveAllAndNotify() {
-        String newApi = inputApi.getText().toString().trim();
+        String newApi = toClanLocal(inputApi.getText().toString().trim());
         String newLive = inputLive.getText().toString().trim();
         String newEPG = inputEPG.getText().toString().trim();
         String newProxyServer = inputProxy.getText().toString().trim();
-        // takagen99: Convert all to clan://localhost format（只换前缀，
-        // 旧的 replace 会把地址中间出现的 file:// 也换掉）
-        if (newApi.startsWith("file://")) {
-            newApi = "clan://localhost/" + newApi.substring("file://".length());
-        } else if (newApi.startsWith("./")) {
-            newApi = "clan://localhost/" + newApi.substring(2);
-        }
         // 先把所有字段无条件落库，最后再回调。
         // 调用方（关于页 / 首页）在回调里会重启进程，若像旧实现那样先回调再存直播/EPG/代理，
         // 进程被 kill 之后这几项就丢了——表现为「只改直播源保存不成功」。
@@ -293,6 +278,19 @@ public class ApiDialog extends BaseDialog {
             listener.onchange(newApi);
         }
         dismiss();
+    }
+
+    private void refreshQRCode() {
+        String address = ControlManager.get().getAddress(false);
+        if (address == null || address.isEmpty()
+                || address.contains("127.0.0.1") || address.contains("0.0.0.0")) {
+            // 取不到局域网地址时不要把错误地址画成二维码，否则扫了也打不开
+            tvAddress.setText("未能获取局域网地址：请确认本机已连接 WiFi 或有线网络，然后重新打开本页");
+            ivQRCode.setImageBitmap(null);
+            return;
+        }
+        tvAddress.setText(String.format("手机/电脑扫描上方二维码或者直接浏览器访问地址\n%s", address));
+        ivQRCode.setImageBitmap(QRCodeGen.generateBitmap(address, AutoSizeUtils.mm2px(getContext(), 300), AutoSizeUtils.mm2px(getContext(), 300)));
     }
 
     public void setOnListener(OnListener listener) {

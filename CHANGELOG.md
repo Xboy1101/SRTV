@@ -1,88 +1,129 @@
 # 变更记录
 
-## 配置页修复（2026-12-11，基于 f8f75c6，版本号未动）
-
-- 真 BUG：配置页「历史记录」里选点播配置地址，点完重启还是旧配置——`ApiDialog` 历史点选只调了 `listener.onchange()`（调用方直接重启进程），根本没落库。现抽出 `saveAllAndNotify()`，提交按钮和历史点选走同一条路：先存四个字段（配置/直播/EPG/代理）、更新历史、清缓存，最后再回调重启。
-- 直播/EPG 历史点选原来立即落库但不重启：没点提交就退出也会悄悄改掉地址，下次重启才生效。现只填框，保存统一走提交按钮。
-- `file://`/`./` 转 `clan://localhost/` 原来用 `replace`，会把地址中间出现的 `file://` 也换掉；现只换前缀。
-- `refresh()` 里 `(String) event.obj` 加 `instanceof` 守卫，防以后有发送方传非 String 导致主线程闪退（目前发送方只传 String）。
-
-## 合并版补充（2026-12-10 13:25 CST，基于已发 v2.3.4 审核包，版本号未动）
-
-本包 = 已发审核包（19 处小修复 + 7 处核心链路说明）再合进二次审计的两项：
-
-- 播放器升级：`app/build.gradle` 里 7 个 media3 产物 1.4.1 → **1.11.1**，nextlib 由 `com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.2`（JitPack）改为 **`io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0`**（Maven Central）。只改 Gradle 坐标：minSdk 23 / compileSdk 36 / Kotlin 2.2.10 均已满足要求，不用动；Java import 不用改；IJK 兜底保留。1.12.0 仍是 beta，别升。
-- N1 加固：`PlayFragment.onStartWatchdog()` 开头补一行 `mVodInfo == null` 返回——`tryNextLine()` 第一行直接取 `mVodInfo.seriesFlags`，看门狗 8 秒超时走小窗换线时会撞上。
-
-编译方注意：先只改 Gradle 坐标编译一次，通过后再合 N1（本包两步已合好，出问题按这个顺序定位）。未跑完整 Gradle 构建，先跑 `./gradlew testUniversalGenericNormalDebugUnitTest`。真机必验：APK 增量、H.265 源、异常 TS 流、断网起播看 8 秒看门狗换线、搜一部片看 12 秒截止；另注意 1.9.0 起播不动会报 `StuckPlayerException`（以前是无限缓冲），慢源换线逻辑看它走没走到预期分支。
-
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
-## v2.3.4 代码审核（2026-12-10，未发版、不改版本号）
+## v2.3.10（应用内下载安装更新，部分电视没有浏览器也能升级）
 
-基线：`origin/main` 590165e（tag v2.3.4，versionCode 40 / versionName 2.3.4）。本次只做代码审核 + 小而安全的修复 + 播放器升级评估，**没有改版本号、没有改 UI 行为、没有大重构**。本地 `e8bc0ab`（点搜索结果后台算换源候选）已确认等价内容在 v2.3.4 里，不重复改。
+起因：部分电视调不起浏览器，原来「发现新版本 → 用浏览器打开下载页」这条路走不通。
 
-### B1–B11 核对（另一 AI 做的 v2.3.3）
+- 新增 `update/UpdateDownloader.java`：应用内下载安装包，**带进度、SHA-256 校验、镜像自动容错**
+  （GitHub 直连 → gh-proxy / ghfast / ghproxy），下完先写 `.part` 再原子改名；
+  已校验完整的缓存会直接复用，不重复下载；支持取消并清理临时文件。
+- 新增 `res/xml/update_file_paths.xml` + `AndroidManifest` 的 FileProvider（`${applicationId}.fileprovider`），
+  用 content:// 把 APK 交给系统安装器（file:// 从 Android 7 起会被拦截）。
+- `UpdateManager` 改成三步：检查 → 提示 → **应用内下载（ProgressDialog 显示 MB 进度）→ 交系统安装器**。
+  - Android 8+ 未授予「安装未知应用」时：提示并直接跳到本应用的授权设置页；授权后再点「检查更新」
+    会复用已校验的缓存，立刻安装。
+  - 下载失败、系统没有安装器可用、跳转异常：都回退到浏览器下载（原逻辑保留）。
+- 新增权限 `REQUEST_INSTALL_PACKAGES`。这是本分支第一次申请安装类权限，**仅在已授权时使用**，
+  未授权一律走设置页引导或浏览器兜底。
+- 相关文案中英文各补 7 条，并把「去下载」的说明改成应用内下载。
 
-- 已正确实施：B1（线程池 12 + 去重）、B2（超时 8s/8s/12s）、B3（标题匹配搜索级缓存）、B4（质量统计 500ms 节流落盘）、B5（先排序分批懒探测）、B9（checkThunder 空集保护）、B10（getRedirectLocation 空保护，注：全仓零调用者）、B11（预载缓存 LRU 上限 8）。
-- 只实施了一部分：B6（`DetailActivity:902` 的 Room 读仍在主线程，系已知取舍）、B7（只隔离了站点循环，parses/ijk/ads 未隔离——本次补上，见下）、B8（`JsSpider.call()` 有 6.6s 超时，但其余 7 处 `.get()` 无超时、12s 截止不真正停工——本次补上，见下）。
+验证：编译 + release 构建通过。真机需验：电视上点「检查更新」→ 下载进度 → 系统安装器弹出 → 覆盖安装成功。
 
-### 本次修复（按文件）
+## v2.3.9（内置配置页品牌更正为 星河 TV）
 
-**搜索与配置解析**
+- 应用内置的局域网页面（`res/raw/index.html`，就是电视上「设置 → 配置」打开的 /
+  手机扫二维码访问的那张网页）标题仍是 **Summer TV**，现全部改为 **星河 TV**：
+  浏览器标题、搜索页标题、推送页标题、配置页标题、页脚署名。
+  分隔符顺带从 `.` 改成 `·`，与 App 内其他标题一致。
+- App 自身的名称在中文环境本来就是「星河 TV」（`values-zh/strings.xml` 的 `app_name`），
+  英文环境是 Star River TV，这次只影响那张内置网页。
 
-- `SourceViewModel.getSearch()` 的 `else` 分支（非法 type，如配置里写错的 type 2）原来只 `postValue(null)` 不发完成事件，`allRunCount` 永久少扣 1、整轮搜索无法正常收尾：现与其他失败分支一致，补发 `RefreshEvent(TYPE_SEARCH_RESULT, null)`。
-- `SourceViewModel.getSearch()` type-3（jar 爬虫）原来同步调 `sp.searchContent()` 无任何超时，挂死的 jar 站可永久占住搜索线程、12 个池线程耗尽后搜索整体停摆：现与 `getSort`/`getDetail` 对齐，包进单线程 `Executor` + `future.get(15s)`，超时 `cancel(true)` 并按失败分支发完成事件。
-- `ApiConfig.parseJson()` 补齐 B7 残留：parses / ijk / ads 三个循环各条包 `try/catch`，坏条跳过并记日志；缺 `sites` 字段时按空数组处理。原来一条坏 parse/ijk 就能让整份配置解析失败、应用 0 站可用。
-- `ApiConfig.loadConfig()` 的 `";pk;"` 分割加长度检查：地址以 `;pk;` 结尾时 `split` 丢尾空串，原来 `a[1]` 直接越界崩溃；`clanToAddress()` 的 `indexOf('/')` 为 -1 时加守卫。
-- `SourceViewModel.checkThunder` 的 `list()` 回调加三处 null 守卫（`urlMap` / `playList` / `video.urlBean`）。
-- `FastSearchActivity`：删死字段 `finishedCount`（只赋值从不读）；`search()` 改为先派发任务再挂 12s 截止（与 `SearchActivity` 一致），堵住“旧轮完成事件在已挂截止、计数未重置的窗口里删掉新轮截止并误杀新搜索”的时序；无可搜站点时立即 `showEmpty()`，不再白等满 12s。`SearchActivity` 同款：无可搜站点时立即 `showEmpty()` + 不挂截止。
-- `PlaybackCandidates.fill()`：token 已被后续 `reserveToken()` 挤出时不再复活，避免表超限且复活旧详情页的候选。
+验证：编译通过、release 构建通过。真机确认：打开配置页应显示「星河 TV · 配置」。
 
-**JsSpider（JS 爬虫超时）**
+## v2.3.8（配置页历史点选不落库的主 BUG + 三处加固）
 
-- `JsSpider.call()` 超时后补 `pending.cancel(true)` + 取消外层 `Future`，避免超时的任务继续占 executor 队列、后续调用连环超时。
-- 其余 7 处无界 `.get()` 全部补 `JS_CALL_TIMEOUT_MS`（6600ms）超时：`init`、`categoryContent`、`playerContent`、`proxyLocal`、`initializeJS`（构造器里调，原来 JS 模块加载挂死则 `new JsSpider()` 永久阻塞）、`proxy2`（2 处）。超时后按原有失败路径返回 null/空结果；构造器超时由 `JsLoader.getSpider()` 的 `catch (Throwable)` 接住，返回 `SpiderNull`，不崩溃。
+改动集中在 `ApiDialog.java`。
 
-**播放与 WebView**
+- **主 BUG：配置页「历史记录」里点选点播配置地址后，重启还是旧配置。**
+  原因是历史点选只调了 `listener.onchange()`（调用方直接重启进程），根本没落库。
+  现抽出 `saveAllAndNotify()`，提交按钮与历史点选走同一条路：先把配置/直播/EPG/代理四项
+  无条件落库、更新历史、清缓存，最后才回调重启。
+- **直播/EPG 历史点选**原来立即落库但不重启：改完不生效，且「没点提交就退出」也会悄悄改掉地址。
+  现只填输入框，保存统一走提交按钮。
+- **`file://` / `./` → `clan://localhost/` 的转换改为只换前缀**（`toClanLocal()`）。
+  原来用 `String.replace`，会把地址中间出现的 `file://`/`./` 也一并替换掉。
+- **`refresh()` 的 `(String) event.obj` 加 `instanceof` 守卫**，防以后有发送方传非 String
+  导致主线程 ClassCastException（当前发送方只传 String，无实际崩溃）。
 
-- `PlayFragment.onDestroyView()` 原来只清 500/501/600/700 四条消息：补清嗅探消息 100/200/300，否则销毁后 100（嗅探超时）仍会触发 `errorWithRetry`，在已销毁的 Fragment 上复活解析/换线/播放。
-- `PlayFragment.stopLoadWebView(true)` 销毁 WebView 前先从父布局 `removeView`，再 `destroy()`/`onDestroy()`。原来只 `removeAllViews()`（清的是自身子视图）就直接销毁，旧视图残留在 Activity 视图树里随换源累积。
-- `VodController.evaluateScript()` 入口加判空：`sourceBean` 为 null（来源被删/改名后打开历史/收藏）或 `getClickSelector()` 为 null（配置缺 click 字段）时直接返回，原来第一行 `sourceBean.getClickSelector().trim()` 在 UI 线程 NPE。
-- `PlayFragment.play()` 与 `setPlayTitle()` 加与 `tryNextLine` 同款三重守卫（`seriesMap` null / 分组缺失 / 下标越界）：`play()` 失败时走 `errorWithRetry`（有 `autoRetryCount` 限流，不会无限循环），`setPlayTitle()` 失败时只显示片名。
-- `PlayFragment.startPlayUrl()` 的异步 Runnable 开头重校验 `isAdded()`；`mVodPlayerCfg` 为 null 时按默认播放器走常规播放（原来 `getInt("pl")` 直接 NPE）；外部播放器分支重校验集数数据，无效时跳过该分支走常规播放；catch 从只捕 `JSONException` 扩大到 `RuntimeException`。
-- `PlayFragment.loadUrl()` / `stopLoadWebView()` 用一次取出的局部 `Activity` 代替 `isAdded()` 后调 `requireActivity()`，堵住中间 detach 抛 `IllegalStateException` 的竞态。
-- `SysWebClient` 新增 `onRenderProcessGone()`（系统 WebView 渲染器死亡回调）：不等 8 秒嗅探超时，直接 `stopParse()` + `errorWithRetry` 走失败重试，返回 `true` 表示已处理。这是 v2.3.1 无日志闪退的根因之一，原来全库 0 处处理。
-- `PlayFragment` 的嗅探集合改为并发集合：`loadedUrls` 与 `loadFoundVideoUrlsHeader` 改 `ConcurrentHashMap`，`loadFoundVideoUrls` 改 `ConcurrentLinkedQueue`；`initParseLoadFound()` 由“重建集合”改为 `clear()`，避免 IO 线程正往旧引用里写时引用被换掉。原来 `shouldInterceptRequest` 在 WebView 多个 IO 线程上并发读写 `HashMap`/`LinkedList`，可损坏结构、丢视频地址。
-- `PlayFragment.loadedUrls`（嗅探去重缓存）加 500 上限：超限时整体清空，最坏只是个别广告 URL 被重新判定一次。原来只增不减、无界增长。
-- `VodController.onDetachedFromWindow()` 原来只清 `mTimeRunnable`：补清 `mHideBottomRunnable` / `lockRunnable` / `mUpdateLayout` 与消息 1000–1004（含 100ms 自循环的 1004）。`BaseController` 新增 `onDetachedFromWindow()` 停掉构造方法里启动的 1 秒网速循环 `mRunnable`（原来全库无任何移除点，每次进出播放页留一条常驻主线程的循环）。
-- `ExoMediaPlayer`：`reset()` 与 `setDataSource(String, Map)` 里补 `retriedTimes = 0`（原来重播走同一实例 `reset() + prepareAsync()` 时重试计数不复位，重播后第一次出错直接失败）；`setOptions()` 加 `mMediaPlayer == null` 守卫。
-- `ApiConfig.getIJKCodec()`：`code.getName().equals(name)` 改为 `name != null && name.equals(code.getName())`，配置里缺 `name` 的 ijk 条目不再 NPE。
-- `HomeActivity`：`private static Resources res` 改为 `volatile`（`init()` 里无同步写，多线程读可见性问题）。
+验证：`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；
+release 签名构建通过。**真机未验证**——四项验收点见下，需在电视上实测。
 
-### 播放器版本结论（不升级）
+## v2.3.7（播放器内核升级 media3 1.11.1 + 看门狗判空）
 
-- **Media3（ExoPlayer）保持 1.4.1，不升 1.11.1。NextLib（nextlib-media3ext）保持 0.8.2，不升 1.11.1-0.19.0。IJK 保持 FFmpeg 4.0 二进制，不动。**
-- 不升的理由：7 个小版本的 API 漂移（1.11.1 已确认删了 `MediaSource.Factory.setExperimentalEnableHagcPlayback`），且无本地编译验证；nextlib 换了 groupId（`com.github.anilbeesetti.nextlib` → `io.github.anilbeesetti.nextlib`）与版本号格式（`<media3>-<nextlib>`）；本地 `app/libs/lib-decoder-ffmpeg-release.aar`（media3 FFmpeg 音频扩展）与新版的兼容性未知；IJK 是冻结二进制，无现成的新版可替换，重编需 NDK + 源码。
-- 升级路径（给下一次单独做、必须带编译验证）：media3 1.4.1 → 1.11.1、nextlib 0.8.2 → 1.11.1-0.19.0（新 groupId），同时确认 `lib-decoder-ffmpeg-release.aar` 是否仍被 `NextRenderersFactory` 间接引用、能否随新版更新或删除；IJK 若要动，需从源码重编并核对 arm64-v8a / armeabi-v7a 两个 ABI 的 so 是否齐全。
-- 其他版本事实（实测读到）：`libquickjs-android-wrapper.so` 是唯一 4KB 页对齐（`0x1000`）的 so，其余 ijk/p2p/thunder 均为 16KB 对齐（`0x10000`）；当前 targetSdk 34 下无害，targetSdk 升到 35+ 后它会阻止加载，需 NDK 重编（本次未做）。
+合并外部 AI 提供的 v2.3.4 审核包增强版，但**只取其两项真实增量**——那份包的基线是 v2.3.4/v2.3.5，
+不含本仓库 v2.3.6 的四项修复（JsSpider 死锁、搜索代际隔离、getFixUrl、详情页 Room 读），
+若整包覆盖会把这四项回退，故按文件逐项判断后只合入下面两项。
 
-### 已知未修的问题（不要硬改，等真机验证后再动）
+- **播放器升级**：`androidx.media3` 七个产物 1.4.1 → **1.11.1**；nextlib 由
+  `com.github.anilbeesetti.nextlib:nextlib-media3ext:0.8.2`（JitPack）改为
+  **`io.github.anilbeesetti:nextlib-media3ext:1.11.1-0.19.0`**（Maven Central）。
+  minSdk 23 / compileSdk 36 / Kotlin 2.2.10 均已满足，Java import 不用改，IJK 兜底保留。
+  本仓库代码未使用 1.11.1 已移除的 `setExperimentalEnableHagcPlayback`，编译无改动。
+- **N1 加固**：`PlayFragment.onStartWatchdog()` 开头补 `mVodInfo == null` 直接返回——
+  `tryNextLine()` 第一行就取 `mVodInfo.seriesFlags`，小窗 8 秒看门狗走到换线时会撞上 NPE。
 
-- **搜索代际隔离（最严重）**：`FastSearchActivity` / `SearchActivity` 仍无 `searchSerial`，`searchData()` 无条件扣减 `allRunCount`。快速重搜或从详情页返回后，旧轮完成事件会污染新轮计数、提前收尾；`onResume` 只按排队任务数重置计数、漏算正在跑的任务；12s 截止是“显示层截止”，不真正停工（不 `shutdownNow`、不 `cancel()` OkGo）。本次只做了缓解：`FastSearchActivity` 改为先派发再挂截止、`getSearch` 的 `else` 分支与 type-3 超时已补。彻底修法：每次 `search()` 分配递增 serial，任务与 `RefreshEvent` 携带它，`searchData()` 先校验 serial、不符直接丢弃不扣减；截止时补停工。涉及搜索核心链路，需编译 + 真机回归后才能合入。
-- **`getFixUrl()` 主线程最多阻塞 5s**：`SourceViewModel.getFixUrl()` 把同步 `OkHttpUtil.string()` 包进 `Future.get(5s)`，但等待的线程就是调用线程；`getDetail`（详情页）与 `getSort`（type 4）都从主线程调它，`ext` 为 http URL 且缓存未命中时主线程最多卡 5s。修法是把 `getFixUrl` 移到后台线程取回后再发请求，涉及调用时序重排，需真机验证详情页加载顺序。
-- **JsSpider 结构性死锁未根除**：`call()` 的超时只盖住 Promise 等待。同步 JS 执行（`Async.run` 里 `function.call` 同步跑）挂死即永久占线程，超时盖不住；用 `_http(url, {complete: ...})` 异步回调的 JS 站存在结构性死锁——回调要排进同一个单线程 executor，而该线程正被 `call()` 的等待占着，每次必等满 6.6s 失败（B8 之前是永久死锁，现在是“必定 6.6s 失败”）。根治需把 JS 回调执行器与 `call()` 等待用的执行器分离，但 QuickJSContext 非线程安全，改动前需确认回调与 `call()` 是否可重入。
-- **B6 残留**：`DetailActivity:902` 的 `RoomDataManger.getVodInfo()` 仍在主线程同步读，移出需重排详情结果处理逻辑（原方案已知取舍）。
-- **WebView 仍在应用进程内嗅探**：Manifest 无 `android:process`，嗅探 WebView 在主进程。本次只加了 `onRenderProcessGone` 即时恢复；移到独立进程（`:webview`）或 `isolatedProcess` Service 涉及 Cookie / `evaluateScript` / 跨进程通信重构，是产品级改动，不宜随手改。XWalk 路径（`PARSE_WEBVIEW=false`）的渲染器是进程内 native 代码，无 `onRenderProcessGone` 等价物，崩溃仍会直接带走应用且不留日志；建议默认用系统 WebView。
-- **嗅探 WebView 的宽松安全配置未动**：`setAllowUniversalAccessFromFileURLs(true)`、`setAllowFileAccessFromFileURLs(true)`、`MIXED_CONTENT_ALWAYS_ALLOW`、`onReceivedSslError` 无条件 `proceed()`。收紧可能影响部分解析站的嗅探成功率，需回归嗅探成功率后再动。
-- **其余**：`PlaybackCandidates` 的 `reserveToken → fill` 仍有“读空占位”竞态（详情页起播时后台 `compute()` 未填完，`setData()` 只读一次空列表，换源候选对该次播放永久失效）——本次只修了 `fill()` 复活已淘汰 token 的一半；`getIJKCodec` 的 `name` 参数为 null 时返回首个（不崩溃）；`OkHttpUtil.getRedirectLocation` 全仓零调用者。
+验证（外部包自述「未跑完整 Gradle 构建」，本次补齐）：
+`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；release 构建（含 R8）通过；
+已确认 Gradle 实际解析到 1.11.1 与 nextlib 1.11.1-0.19.0（缓存与资源合并产物均有记录）。
 
-### 给编译 AI 的注意事项
+APK 体积 36,723,764 → 43,495,542 字节（+6.8 MB，来自新版 media3 本身）。
 
-- **不要改版本号**：`app/build.gradle` 里 `appVersionCode = 40` / `appVersionName = "2.3.4"` 保持不动。本包就是 v2.3.4 + 本次审核修复。
-- **构建命令**（release，normal 风味）：`./gradlew assembleUniversalGenericNormalRelease -PallowUnsigned`。不加 `-PallowUnsigned` 时无签名配置会失败，见 `docs/SIGNING.md`（本次新增，说明 `YIWANTV_RELEASE_*` 四个签名变量）。`scripts/release.sh` 用的是另一台机器的固定 Gradle 路径，本机不要直接跑它。
-- **Gradle 版本**：`gradle/wrapper/gradle-wrapper.properties` 已由 gradle-7.5 改为 gradle-8.7（AGP 8.6.1 要求 Gradle 8.7+，旧 wrapper 根本编不过）。构建需 JDK 17（AGP 8.6.1 要求；JDK 21 不行）。`local.properties`（`sdk.dir=...`）是本机路径，不要随包带走，编译机自己建。
-- **构建验证状态**：本次在 Linux 虚拟机上只做了 `javac` 语法检查（全部 12 个改动文件无语法错误）与括号平衡核对，**未跑通完整 Gradle 构建**。本机已搭好 JDK 17 + Gradle 8.7 + Android SDK（platform-tools、platforms;android-36、build-tools 36.0.0/35.0.0，`sdkmanager` 拉不到包列表是因 Java 不读代理环境变量，改用 curl 直下平台包补齐），`gradle --version` 正常，但 Gradle 守护进程通信在本机虚拟机里起不来（`--no-daemon` 也一样报 “The first result from the daemon was empty”，属环境限制、与代码无关），所以编译与单元测试都未经验证。**请先跑 `./gradlew testUniversalGenericNormalDebugUnitTest`（25 个单元测试）再编 release；若编译报错，先确认是本次改动还是环境问题，不要直接回滚。**
-- **回归测试点（真机必测）**：① 搜索：快速重搜两次、搜一半进详情页再返回、无可搜站点（全取消勾选）应立即出空态；② 配置：故意在配置 JSON 里混一条缺 `name` 的 parse / 缺 `group` 的 ijk / 缺 `sites` 字段，应用应照常加载其余内容；③ 播放：点播、换集、换线、换站、外部播放器（MX/Reex/Kodi）、重播、退出播放页后不再有残留嗅探/换源；④ 嗅探：JS 站（尤其用 `_http complete` 回调的站）仍会 6.6s 超时失败，是已知未修问题，不要当成回归；⑤ 渲染器死亡：嗅探页导致 WebView 渲染器死掉时应走失败重试、不闪退（系统 WebView 路径）。
+**真机验证结果（2026-12-11）**：起播正常（用户实测确认），播放器升级可用。
+其余项（H.265 源、异常 TS 流、断网起播走 8 秒看门狗、ffmpeg 音频扩展兼容性）尚未验证。
+
+**其余待验（播放器升级的实际风险点）**：
+1. 1.9.0 起「起播不动」会抛 `StuckPlayerException`（以前是无限缓冲），要看慢源换线逻辑是否
+   走到预期分支——起播正常不等于慢源换线分支正常。
+2. H.265 源、异常 TS 流、断网起播（看 8 秒看门狗换线）。
+3. `app/libs/lib-decoder-ffmpeg-release.aar`（media3 FFmpeg 音频扩展）与新版的运行时兼容性
+   未验证——它编译期无碍，但运行时若音频异常，优先怀疑这里。
+
+## v2.3.6（根治四项已知问题）
+
+承接 v2.3.5 的审核结论，把「已知未修的问题」里最严重的四项修掉。
+
+- **JsSpider 结构性死锁（根治）**：`call()` 原来把「等待 Promise」提交到**同一个单线程 executor**，
+  而 `_http` 的 `complete` 回调也要排进这个 executor，回调永远轮不上、Promise 永远不完成——
+  用 `_http(url, {complete})` 的 JS 站每次必定等满超时失败。现在 JS 仍在 executor 上跑，
+  等待放在调用线程；并给该线程加标记，JS 回调里重入 `call()` 时不自等。
+  顺带纠正：`Async.run()`（真正执行 JS）原来跑在调用线程上，不符合 QuickJS 的线程约束。
+- **搜索代际隔离**：`RefreshEvent` 加 `serial`，`getSearch(key, wd, serial)` 贯穿到结果事件；
+  两个搜索页按代际号丢弃旧一轮迟到结果，不再污染 `allRunCount` 与收尾时机；计数扣到负数时夹回 0；
+  12 秒截止时真正停工（`shutdownNow` + `JsLoader.stopAll` + `OkGo.cancelTag`）。
+- **`getFixUrl()` 不再阻塞主线程**：详情与分类请求改为「extend 就绪后再发」——非 http 或缓存命中时
+  同步返回，需联网时后台取回再回主线程继续（原来主线程最多卡 5 秒）。
+- **详情页 Room 读移出主线程**：历史记录恢复整段改为后台读完后回主线程渲染。
+
+验证：`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；release 构建通过。
+真机需回归：JS 站搜索/详情、快速重搜两次、搜一半进详情再返回、type 4 站点详情与分类、
+详情页「继续观看」位置恢复。
+
+## v2.3.5（并入 Muse 审核版：稳定性与崩溃修复）
+
+审核全文见 [docs/REVIEW-20261210.md](docs/REVIEW-20261210.md)。本次把审核版的 11 个 Java 文件、
+gradle wrapper（7.5 → 8.7，AGP 8.6.1 要求 8.7+）和 docs/SIGNING.md 合入，**未采纳审核包里那份更旧的
+scripts/release.sh**（会回退 v2.3.4 的推送重试与 Release 前置校验）。
+
+- **搜索**：`getSearch()` 的非法 type 分支补发完成事件（原来 `allRunCount` 永久少扣 1、整轮搜索收不了尾）；
+  type-3 jar 爬虫搜索包进 15s 超时，挂死的 jar 站不再占满 12 个池线程；无可搜站点时立即给空态，不白等 12s。
+- **配置解析**：B7 补齐 parses / ijk / ads 三个循环的逐条隔离；缺 `sites` 字段按空数组处理；
+  `";pk;"` 分割与 `clanToAddress()` 加长度守卫；`getIJKCodec()` 的 name 判空。
+- **JS 爬虫**：`JsSpider` 其余 7 处无界 `.get()` 全部补 6600ms 超时（含构造器里加载 JS 模块那次），
+  超时后 `cancel(true)` 避免任务继续占队列。
+- **播放与 WebView**：`PlayFragment` 补清嗅探消息 100/200/300；销毁 WebView 前先从父布局摘掉；
+  新增 `onRenderProcessGone()` 处理渲染器死亡（v2.3.1 无日志闪退的根因之一）；
+  嗅探集合改并发集合并在 `initParseLoadFound()` 里只 `clear()` 不重建；`loadedUrls` 加 500 上限；
+  `play()` / `setPlayTitle()` / `startPlayUrl()` 补集数数据三重守卫。
+- **控制器泄漏**：`BaseController.onDetachedFromWindow()` 停掉构造方法里启动的 1 秒网速循环；
+  `VodController.onDetachedFromWindow()` 补清 4 个 runnable 与消息 1000–1004。
+- **播放器**：`ExoMediaPlayer.reset()` 复位 `retriedTimes`（重播后第一次出错不再直接失败）。
+- **未升级播放器内核**：Media3 保持 1.4.1、NextLib 0.8.2、IJK FFmpeg 4.0 不动，理由见审核文档。
+- **已知未修**（详见审核文档「已知未修的问题」）：搜索代际隔离、`getFixUrl()` 主线程最多阻塞 5s、
+  JsSpider 结构性死锁（`_http complete` 回调类站点现为「必定 6.6s 失败」）、`DetailActivity` 一处 Room 读仍在主线程。
+
+验证：`testUniversalGenericNormalReleaseUnitTest` 25 个测试类 / 122 用例全通过；
+release 构建通过（审核版自述从未跑通 Gradle 构建，本次补齐）。
 
 ## v2.3.4（删启动动画 + 换新图标与 banner）
 

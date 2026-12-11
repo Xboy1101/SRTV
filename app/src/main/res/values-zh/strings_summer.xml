@@ -11,7 +11,14 @@
     <string name="update_latest">已是最新版本</string>
     <string name="update_failed">连不上 GitHub，请稍后重试</string>
     <string name="update_found">发现新版本 %1$s</string>
-    <string name="update_download_hint">点「去下载」会用浏览器下载安装包，下载完成后打开即可覆盖安装。</string>
+    <string name="update_download_hint">点「去下载」会在应用内下载安装包，下载完成后直接调起系统安装；若系统不允许安装，会改用浏览器。</string>
+    <string name="update_downloading">正在下载安装包…</string>
+    <string name="update_downloading_progress">正在下载 %1$s / %2$s</string>
+    <string name="update_download_failed">下载失败：%1$s</string>
+    <string name="update_install_permission_hint">已下载完成。请先在系统设置里允许本应用安装应用（安装未知应用），然后回来重新点「检查更新」即可直接安装。</string>
+    <string name="update_installer_failed_fallback">无法调起系统安装器，改用浏览器下载。</string>
+    <string name="update_use_browser">用浏览器</string>
+    <string name="update_cancel">取消</string>
     <string name="update_go_download">去下载</string>
     <string name="update_no_browser">没有找到浏览器，请手动下载：%1$s</string>
     <string name="about_scroll_hint">按上下键滚动阅读</string>

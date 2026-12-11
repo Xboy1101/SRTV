@@ -11,7 +11,14 @@
     <string name="update_latest">You are on the latest version</string>
     <string name="update_failed">Can\'t reach GitHub, try again later</string>
     <string name="update_found">New version %1$s is available.</string>
-    <string name="update_download_hint">Tap Download to get the installer in your browser, then open it to install over the current version.</string>
+    <string name="update_download_hint">Tap Download to fetch the installer inside the app; it installs directly when the system allows it, otherwise a browser is used.</string>
+    <string name="update_downloading">Downloading installer…</string>
+    <string name="update_downloading_progress">Downloading %1$s / %2$s</string>
+    <string name="update_download_failed">Download failed: %1$s</string>
+    <string name="update_install_permission_hint">Download finished. Allow this app to install apps in system settings, then tap Check for updates again to install.</string>
+    <string name="update_installer_failed_fallback">Could not open the system installer, falling back to the browser.</string>
+    <string name="update_use_browser">Use browser</string>
+    <string name="update_cancel">Cancel</string>
     <string name="update_go_download">Download</string>
     <string name="update_no_browser">No browser found. Download manually: %1$s</string>
     <string name="about_scroll_hint">Use Up / Down to scroll</string>
