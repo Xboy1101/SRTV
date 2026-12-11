@@ -27,11 +27,19 @@ import okhttp3.RequestBody;
 import okhttp3.Response;
 
 public class Connect {
-    static OkHttpClient client;
-    
+    /** to() 建出的在途 Call；cancelByTag 按 tag 取消时用，结束（成功/失败/同步返回）后移除，避免集合膨胀。 */
+    private static final java.util.Set<Call> liveCalls = java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
     public static Call to(String url, Req req) {
         OkHttpClient client = OkHttp.client(req.isRedirect(), req.getTimeout());
-        return client.newCall(getRequest(url, req, Headers.of(req.getHeader())));
+        Call call = client.newCall(getRequest(url, req, Headers.of(req.getHeader())));
+        liveCalls.add(call);
+        return call;
+    }
+
+    /** 在途请求结束（成功/失败/同步执行返回）后调用，把 Call 移出 liveCalls。 */
+    public static void untrack(Call call) {
+        if (call != null) liveCalls.remove(call);
     }    
 
     public static JSObject success(QuickJSContext ctx, Req req, Response res) {
@@ -106,16 +114,11 @@ public class Connect {
     }
     public static void cancelByTag(Object tag) {
         try {
-            if (client != null) {
-                for (Call call : client.dispatcher().queuedCalls()) {
-                    if (tag.equals(call.request().tag())) {
-                        call.cancel();
-                    }
-                }
-                for (Call call : client.dispatcher().runningCalls()) {
-                    if (tag.equals(call.request().tag())) {
-                        call.cancel();
-                    }
+            // 原来的静态 client 字段全仓库没有任何赋值点，OkHttp 分支恒为 no-op。
+            // 现在直接遍历 to() 登记的在途 Call 逐个按 tag 取消；单次调用超时走每请求级取消（见 Global），不用这里。
+            for (Call call : liveCalls) {
+                if (tag.equals(call.request().tag())) {
+                    call.cancel();
                 }
             }
             OkGo.getInstance().cancelTag(tag);
