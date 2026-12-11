@@ -122,6 +122,9 @@ public final class UpdateManager {
 
                     @Override
                     public void cancel() {
+                        if (info.forceUpdate) {
+                            activity.finish();
+                        }
                     }
                 });
         holder[0].show();

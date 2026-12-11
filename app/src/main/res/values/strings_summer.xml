@@ -9,7 +9,7 @@
     <string name="update_no_channel">This build has no update channel configured. Build from source to get new versions.</string>
     <string name="update_checking">Checking for updates…</string>
     <string name="update_latest">You are on the latest version</string>
-    <string name="update_failed">Can\'t reach GitHub, try again later</string>
+    <string name="update_failed">Can\'t reach the update server, try again later</string>
     <string name="update_found">New version %1$s is available.</string>
     <string name="update_download_hint">Tap Download to fetch the installer inside the app; it installs directly when the system allows it, otherwise a browser is used.</string>
     <string name="update_downloading">Downloading installer…</string>

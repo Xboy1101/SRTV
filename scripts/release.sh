@@ -199,7 +199,10 @@ def retry(fn, what):
     for i in range(RETRIES):
         try:
             return fn()
-        except Exception as e:                      # URLError / ssl / socket / HTTPError 都吃
+        except urllib.error.HTTPError:
+            # 确定性错误（404/422 等）：重试不可能成功，立即重抛
+            raise
+        except Exception as e:                      # URLError / ssl / socket 都吃
             last = e
             print("    %s 第 %d/%d 次失败：%s" % (what, i + 1, RETRIES, str(e)[:80]))
             time.sleep(5 * (i + 1))
@@ -229,7 +232,7 @@ if "__error__" in rel:
     if "__error__" in rel:
         print("    创建 Release 失败:", rel)
         print("    可稍后重试：./scripts/release.sh --skip-build")
-        sys.exit(0)
+        sys.exit(1)
     print("    已创建 Release", rel["html_url"])
 else:
     print("    Release 已存在，补传缺失的资源")
@@ -263,7 +266,7 @@ for path in (normal, python_apk):
 if failed:
     print("    有资产未上传成功：", ", ".join(failed))
     print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
-PY
+    sys.exit(1)
 PY
 else
   warn "跳过 GitHub Release（无 token）"
@@ -273,10 +276,12 @@ fi
 say "校验对外地址"
 for u in "$PUBLIC/StarRiverTV-v$VERSION-release-universal.apk" \
          "$PUBLIC/StarRiverTV-v$VERSION-release-universal-python.apk" \
-         "$PUBLIC/update.json" "$PUBLIC/" ; do
+         "$PUBLIC/update.json" ; do
   code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
-  [ "$code" = "200" ] && ok "$code  $u" || warn "$code  $u"
+  [ "$code" = "200" ] && ok "$code  $u" || die "$code  $u"
 done
+code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$PUBLIC/" 2>/dev/null || echo 000)
+[ "$code" = "200" ] && ok "$code  $PUBLIC/" || warn "$code  $PUBLIC/"
 
 printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" "$CODE"
 printf "  下载页   %s/\n" "$PUBLIC"

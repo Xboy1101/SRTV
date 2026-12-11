@@ -81,10 +81,14 @@ public final class UpdateChecker {
                             UpdateInfo parsed = new Gson().fromJson(body.string(), UpdateInfo.class);
                             if (parsed != null && parsed.versionCode > 0) {
                                 parsed.selectVariant(BuildConfig.FLAVOR);
-                                info = parsed;
-                                failed = false;
-                                UpdateMirrors.remember(prefix);
-                                break;
+                                if (parsed.isValid()) {
+                                    info = parsed;
+                                    failed = false;
+                                    UpdateMirrors.remember(prefix);
+                                    break;
+                                }
+                                // 不合法的 update.json：记一笔，继续试下一个源
+                                LOG.e("Update check: invalid update.json via " + (prefix.isEmpty() ? "github" : prefix));
                             }
                         } else if (response.code() == 404 && prefix.isEmpty()) {
                             // GitHub 直连明确返回 404：还没有任何 Release，不必再试镜像
