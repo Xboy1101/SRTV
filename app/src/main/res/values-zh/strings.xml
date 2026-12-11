@@ -6,7 +6,7 @@
     <string name="commercial_config_url"></string>
     <string name="commercial_config_pin_primary" translatable="false"></string>
     <string name="commercial_config_pin_backup" translatable="false"></string>
-    <string name="update_check_url">http://8.137.59.94/apk/update.json</string>
+    <string name="update_check_url">https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json</string>
     <string name="commercial_config_public_key"></string>
     <string name="about_content">星河 TV
 

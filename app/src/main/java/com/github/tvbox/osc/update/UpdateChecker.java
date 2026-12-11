@@ -17,7 +17,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * 应用内更新检查：读取 GitHub Releases 上的 update.json，判断是否有新版本。
+ * 应用内更新检查：读取 SRTV 仓库根目录的 update.json（经 jsDelivr 分发，全程 HTTPS），判断是否有新版本。
  *
  * <p>只做检查，不下载、不安装 APK（v1.0.20 起由用户用浏览器下载后自行安装）。
  * 使用独立的 OkHttpClient 走系统信任链，不复用信任所有证书的全局 OkGo 客户端。
@@ -73,7 +73,8 @@ public final class UpdateChecker {
             boolean failed = true;
             for (String prefix : UpdateMirrors.candidates(endpoint)) {
                 try {
-                    // update.json 托管在 GitHub Releases（latest/download 会 302 到 GitHub 的文件 CDN）
+                    // update.json 托管在 SRTV 仓库根目录，经 jsDelivr（HTTPS）分发；
+                    // APK 地址为 GitHub Release 资产（直连或加速镜像，见 UpdateMirrors）
                     Request request = new Request.Builder().url(prefix + endpoint).get().build();
                     try (Response response = client().newCall(request).execute()) {
                         ResponseBody body = response.body();

@@ -4,7 +4,7 @@
 
 ## v2.3.10 审计修复（2026-12-11，基于上游 v2.3.10，版本号未动）
 
-审计报告见 `~/workspace/starriver-tv-review/review-v2.3.10-20261211.md`。审计在 590165e..cac48c5 区间找出 34 个问题，本轮修了 31 个；V9、V10、V13 后续续修（见下），只剩 U1 未彻底修。**以下均为代码级修复，未跑完整 Gradle 构建、未真机验证，需编译 + 真机回归后才算修好。**
+审计报告见 `~/workspace/starriver-tv-review/review-v2.3.10-20261211.md`。审计在 590165e..cac48c5 区间找出 34 个问题，已全部修完（J1–J13、U1–U8、V1–V13），其中 U1 的更新通道改造见下。**以下均为代码级修复，未跑完整 Gradle 构建、未真机验证，需编译 + 真机回归后才算修好。**
 
 - 更新流程（U2–U8）：`release.sh` 的 `retry()` 遇确定性 HTTP 错误（404/422）立即重抛，不再白等 50 秒；上传失败与建 Release 失败改为 exit 1，第 6 步 update.json 与两个 APK 任一非 200 即失败（目录页仍只警告）；`update_failed` 文案改为“连不上更新服务器”；强制更新的返回键/取消同样退出应用；`UpdateChecker` 收到损坏的 update.json 时继续试下一个源，全不合法才报检查失败；`RefreshEvent` 第 35 行注释的乱码字符改回“事件”；`BaseController`/`VodController` 补 `onAttachedToWindow()` 重新挂定时循环。另：`release.sh` 删了一行重复的 heredoc 结束符 `PY`（原文件有两个连续的 `PY`，第二个会被当 shell 命令执行，在 `set -e` 下 exit 127 中断发布）。
 - JsSpider（J1–J13 全修）：`destroy()` 加 `destroyed` 幂等标志、`call()` 入口守卫、排空回调再销毁、`Global.getCallback` 包 try/catch 并 `res.close()`；`IN_JS_THREAD` 由 static ThreadLocal 改为实例级 `volatile Thread jsThread`；重入异步未完成记日志并注明不支持；`call()` 改单一 deadline（排队 + Promise 共用 6.6s）；排队超时用 `submit(Callable)` 拿 Future 取消；超时取消到网络层（`Global` 登记每请求 Call，超时先 `call.cancel()`）；`init()` 非 cat 分支的 `ctx.parse` 也进 executor；初始化超时单设 15s，失败时提交清理任务；连续 3 次排队超时判定实例已死，`JsLoader` 丢弃重建；`destroy()` 循环 try/catch；`Timer` 改守护线程 + `Global.close()`；线程名 `Math.floorMod`；删 `getContent()` 死代码；`Async.then()` 注册 reject 回调，Promise reject 不再等满超时。
@@ -12,8 +12,9 @@
 
 - V9、V10、V13（续修，2026-12-11）：V9 `withFixedExtend` 同 key 在途去重（`extendInflight` 登记回调、取回后批量分发，不再重复发 HTTP）；V10 type-3 搜索改用共用缓存守护线程池（线程 60s 空闲回收，不响应中断的爬虫不再每次漏一个池线程），不再每次新建单线程池；V13 搜索页 `onResume` 恢复时先把 `searchSerial` 加一（旧轮被中断任务的补发事件带旧号、直接丢弃），恢复任务按 `searchTaskParams` 映射用新号重发（SearchActivity 与 FastSearchActivity 同改）；`RefreshEvent.TYPE_SET_DANMU_SETTINGS` 由 18 改为 19，消除与 `TYPE_PROXYS_CHANGE` 的值重复（之前手机推代理地址会让 PlayFragment 把 String 强转 Boolean 闪退）。
 
-未修 / 未彻底修：
-- **U1（更新走明文 HTTP）未彻底修**：清单与 APK 仍走 `http://8.137.59.94/...`，SHA-256 可被同时篡改清单与 APK 的中间人“自洽绕过”。客户端单方面拒绝非 https 会直接断掉现有更新；GitHub 交叉核对也做不了（`release.sh` 不把 update.json 同步到 GitHub Release，且同版本重跑会重建 APK 产生新 SHA，GitHub 副本会过期）。真正的修法是服务端配 HTTPS（有域名与 Cloudflare 最省事），需服务端配合。
+- **U1（更新走明文 HTTP）已修——改走 GitHub Release + jsDelivr（全程 HTTPS）**：`update_check_url` 改为 `https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json`；清单放 SRTV 仓库根目录的 `update.json`，由 `release.sh` 在每次发版时生成（版本号、apkUrl、sha256、更新说明）并提交推送；apkUrl 指向 SRTV GitHub Release 资产（`https://github.com/Xboy1101/SRTV/releases/download/<tag>/<apk>`，已核实 jsDelivr 不服务 Release 资产，只能走 GitHub 直链，下载时仍有直连 + 3 个加速镜像容错）。清单走 `@main` 分支，jsDelivr 缓存 12 小时，发版后脚本自动 purge（已实测 purge 接口可用）；APK 的 SHA-256 校验在清单可信的前提下才真正生效。v2.3.10 的清单已先提交，其 apkUrl 指向当时已存在的上游 Release 资产（SRTV 当时还没有 Release）；自 v2.3.11 起清单由发版脚本生成，指向 SRTV Release 资产。过渡：v2.3.10 及更早的客户端仍读自建服务器（`http://8.137.59.94/apk/update.json`），`release.sh` 的服务端上传与服务端清单步骤保留，直到旧版本自然淘汰；下一版（v2.3.11）是过渡版，本身仍走旧通道发出，装上之后往后全走 HTTPS。缺口：Release 创建需要有 SRTV 写权限的 GitHub token（`~/.git-credentials` 或 `GITHUB_TOKEN`，公开仓库用 public_repo 权限即可），且发版机上须有 `srtv` remote（`git remote add srtv git@github.com:Xboy1101/SRTV.git`），否则脚本跳过建 Release 与清单生成并给出手动命令；另注意 Release 目的地已由上游 starriver-tv 改为 SRTV。
+
+验证（U1）：jsDelivr 实测可 serving SRTV@main 文件（200），purge 接口实测可用（status finished），jsDelivr 对 Release 资产返回 404（确认 APK 只能走 GitHub 直链），GitHub releases/download 实测 302；改动的 2 个 Java 文件（仅注释）javac 语法检查通过；`release.sh` 经 `bash -n`，新加的内嵌 Python 经 `py_compile`；清单提交后 purge + 重新拉取核对。
 
 验证：改动的 17 个 Java 文件做过 javac 语法级检查（依赖未缓存，只能区分语法错误与缺符号错误，未做完整构建）；`release.sh` 经 `bash -n` 与两段内嵌 Python 的 `py_compile`；`git diff` 通读，无无关改动、无调试残留。真机必验：JsSpider 相关（死循环源、超时取消、跨源调用）、详情页快搜选片竞速、搜索页 12 秒截止、应用内更新全流程。
 
