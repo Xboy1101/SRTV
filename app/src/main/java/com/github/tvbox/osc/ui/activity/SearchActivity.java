@@ -742,8 +742,8 @@ public class SearchActivity extends BaseActivity {
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void refresh(RefreshEvent event) {
         if (event.type == RefreshEvent.TYPE_SEARCH_RESULT) {
-            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾
-            if (event.serial != 0 && event.serial != searchSerial) return;
+            // 只接受本轮事件：旧一轮的迟到结果不扣计数、不参与收尾（不再放行 serial == 0）
+            if (event.serial != searchSerial) return;
             try {
                 searchData(event.obj == null ? null : (AbsXml) event.obj);
             } catch (Exception e) {

@@ -754,6 +754,17 @@ public class SourceViewModel extends ViewModel {
 
     // detailContent
     public void getDetail(String sourceKey, String urlid) {
+        getDetail(sourceKey, urlid, 0);
+    }
+
+    /** 详情失败结果：用带代际号的空 AbsXml 代替 null，让 Observer 能丢弃旧轮次的失败 */
+    private void postDetailFailure(int serial) {
+        AbsXml empty = new AbsXml();
+        empty.detailSerial = serial;
+        detailResult.postValue(empty);
+    }
+
+    public void getDetail(String sourceKey, String urlid, final int serial) {
 
         if (urlid.startsWith("push://") && ApiConfig.get().getSource("push_agent") != null) {
             String pushUrl = urlid.substring(7);
@@ -773,7 +784,7 @@ public class SourceViewModel extends ViewModel {
     
         SourceBean sourceBean = ApiConfig.get().getSource(sourceKey);
         if (sourceBean == null) {
-            detailResult.postValue(null);
+            postDetailFailure(serial);
             Log.e("sourceBean", "get sourceBean got null, this should not be happended, maybe apiconfig get from http failed and use cache, sourceKey is " + sourceKey);
             return;
         }
@@ -808,7 +819,7 @@ public class SourceViewModel extends ViewModel {
                     } catch (Exception e) {
                         LOG.i("echo--getDetail--error: " + e.getMessage());
                     } finally {
-                        json(detailResult, json, sourceBean.getKey());
+                        json(detailResult, json, sourceBean.getKey(), serial);
                         executor.shutdown();
                     }
                 }
@@ -820,16 +831,16 @@ public class SourceViewModel extends ViewModel {
             withFixedExtend(sourceBean.getExt(), new ExtendReady() {
                 @Override
                 public void onReady(String extend) {
-                    sendDetailRequest(detailSite, detailId, detailType, extend);
+                    sendDetailRequest(detailSite, detailId, detailType, extend, serial);
                 }
             });
         } else {
-            detailResult.postValue(null);
+            postDetailFailure(serial);
         }
     }
 
     /** 站点详情请求（从 getDetail 抽出：extend 就绪后再发，主线程不再等 5 秒） */
-    private void sendDetailRequest(final SourceBean sourceBean, final String id, final int type, String extend) {
+    private void sendDetailRequest(final SourceBean sourceBean, final String id, final int type, String extend, final int serial) {
             com.lzy.okgo.request.GetRequest<String> request = OkGo.<String>get(sourceBean.getApi())
                     .tag("detail")
                     .params("ac", type == 0 ? "videolist" : "detail")
@@ -852,18 +863,18 @@ public class SourceViewModel extends ViewModel {
                         public void onSuccess(Response<String> response) {
                             if (type == 0) {
                                 String xml = response.body();
-                                xml(detailResult, xml, sourceBean.getKey());
+                                xml(detailResult, xml, sourceBean.getKey(), serial);
                             } else {
                                 String json = response.body();
                                 LOG.i(json);
-                                json(detailResult, json, sourceBean.getKey());
+                                json(detailResult, json, sourceBean.getKey(), serial);
                             }
                         }
 
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            json(detailResult, "", sourceBean.getKey());
+                            json(detailResult, "", sourceBean.getKey(), serial);
                         }
                     });
     }
@@ -1037,7 +1048,7 @@ public class SourceViewModel extends ViewModel {
                     .params("wd", wd)
                     .params("ac", "detail")
                     .params("quick", "true")
-                    .tag("search")
+                    .tag("quick_search")
                     .execute(new AbsCallback<String>() {
                         @Override
                         public String convertResponse(okhttp3.Response response) throws Throwable {
@@ -1059,7 +1070,7 @@ public class SourceViewModel extends ViewModel {
                         public void onError(Response<String> response) {
                             super.onError(response);
                             // searchResult.postValue(null);
-                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null));
+                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
                         }
                     });
         } else {
@@ -1589,6 +1600,7 @@ public class SourceViewModel extends ViewModel {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
                 if (result == detailResult) {
+                    data.detailSerial = serial;
                     data = checkPush(data);
                     checkThunder(data, 0);
                 } else {
@@ -1602,7 +1614,14 @@ public class SourceViewModel extends ViewModel {
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {
-                result.postValue(null);
+                if (result == detailResult) {
+                    // 失败也带代际号发空结果，让 Observer 能丢弃旧轮次的失败
+                    AbsXml empty = new AbsXml();
+                    empty.detailSerial = serial;
+                    result.postValue(empty);
+                } else {
+                    result.postValue(null);
+                }
             }
             return null;
         }
@@ -1640,6 +1659,7 @@ public class SourceViewModel extends ViewModel {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, data));
             } else if (result != null) {
                 if (result == detailResult) {
+                    data.detailSerial = serial;
                     data = checkPush(data);
                     checkThunder(data, 0);
                 } else {
@@ -1653,7 +1673,14 @@ public class SourceViewModel extends ViewModel {
             } else if (quickSearchResult == result) {
                 EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_QUICK_SEARCH_RESULT, null));
             } else if (result != null) {
-                result.postValue(null);
+                if (result == detailResult) {
+                    // 失败也带代际号发空结果，让 Observer 能丢弃旧轮次的失败
+                    AbsXml empty = new AbsXml();
+                    empty.detailSerial = serial;
+                    result.postValue(empty);
+                } else {
+                    result.postValue(null);
+                }
             }
             return null;
         }

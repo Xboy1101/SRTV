@@ -449,11 +449,11 @@ public class ApiConfig {
         SourceBean defaultMovieSite = null;
         // 配置缺 sites 字段时按空数组处理，不让整份配置解析失败
         JsonArray sites = null;
-        if (infoJson.has("video")) {
+        if (infoJson.has("video") && infoJson.get("video").isJsonObject()) {
             JsonObject video = infoJson.getAsJsonObject("video");
-            if (video != null && video.has("sites")) sites = video.getAsJsonArray("sites");
+            if (video.has("sites") && video.get("sites").isJsonArray()) sites = video.getAsJsonArray("sites");
         }
-        if (sites == null && infoJson.has("sites")) {
+        if (sites == null && infoJson.has("sites") && infoJson.get("sites").isJsonArray()) {
             sites = infoJson.get("sites").getAsJsonArray();
         }
         if (sites == null) sites = new JsonArray();
@@ -524,7 +524,7 @@ public class ApiConfig {
         vipParseFlags = DefaultConfig.safeJsonStringList(infoJson, "flags");
         // 解析地址
         parseBeanList.clear();
-        if (infoJson.has("parses")) {
+        if (infoJson.has("parses") && infoJson.get("parses").isJsonArray()) {
             JsonArray parses = infoJson.get("parses").getAsJsonArray();
             int parseSkipped = 0;
             for (JsonElement opt : parses) {
@@ -720,7 +720,7 @@ public class ApiConfig {
                 AdBlocker.addAdHost(host.getAsString());
             }
             //追加的广告拦截
-            if(infoJson.has("ads")){
+            if(infoJson.has("ads") && infoJson.get("ads").isJsonArray()){
                 for (JsonElement host : infoJson.getAsJsonArray("ads")) {
                     try {
                         if(!AdBlocker.hasHost(host.getAsString())){
@@ -738,7 +738,7 @@ public class ApiConfig {
             ijkCodes = new ArrayList<>();
             boolean foundOldSelect = false;
             String ijkCodec = Hawk.get(HawkConfig.IJK_CODEC, "");
-            JsonArray ijkJsonArray = infoJson.has("ijk") ? infoJson.get("ijk").getAsJsonArray() : defaultJson.get("ijk").getAsJsonArray();
+            JsonArray ijkJsonArray = (infoJson.has("ijk") && infoJson.get("ijk").isJsonArray()) ? infoJson.get("ijk").getAsJsonArray() : defaultJson.get("ijk").getAsJsonArray();
             for (JsonElement opt : ijkJsonArray) {
                 try {
                     JsonObject obj = (JsonObject) opt;
