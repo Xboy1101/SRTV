@@ -1,0 +1,18 @@
+{
+ "versionCode": 47,
+ "versionName": "2.3.11",
+ "forceUpdate": false,
+ "releaseNote": "并入 34 项代码审计修复（JsSpider 生命周期与超时、详情页代际与生命周期守卫、搜索事件类型修正、配置解析类型容错、更新流程健壮性）；更新检查改走 HTTPS（jsDelivr 主渠道 + GitHub 兜底）",
+ "apkUrl": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.11/StarRiverTV-v2.3.11-release-universal.apk",
+ "sha256": "20b95898ebbb0c7e202d8c3bfa50d9a3181540048226b5d237ba42d6be4dda9e",
+ "apks": {
+  "universalGenericNormal": {
+   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.11/StarRiverTV-v2.3.11-release-universal.apk",
+   "sha256": "20b95898ebbb0c7e202d8c3bfa50d9a3181540048226b5d237ba42d6be4dda9e"
+  },
+  "universalGenericPython": {
+   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.11/StarRiverTV-v2.3.11-release-universal-python.apk",
+   "sha256": "e865dda2380a976722978f25fe749856cd9bc430adcb631afb1b4cf9f4c9be71"
+  }
+ }
+}
