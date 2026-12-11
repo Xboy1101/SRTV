@@ -69,6 +69,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -879,6 +880,19 @@ public class SourceViewModel extends ViewModel {
                     });
     }
     // searchContent
+    /**
+     * type-3 搜索共用池（V10）：缓存线程池，线程 60s 空闲后自动回收；守护线程，不阻塞进程退出。
+     * 多个 type-3 搜索并发时各占一个线程，不会像共用单线程池那样排队等到超时。
+     */
+    private static final ExecutorService type3SearchPool = Executors.newCachedThreadPool(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "type3-search");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
     public void getSearch(String sourceKey, String wd) {
         getSearch(sourceKey, wd, 0);
     }
@@ -897,8 +911,9 @@ public class SourceViewModel extends ViewModel {
         if (type == 3) {
             // 与 getSort/getDetail 的 type-3 对齐：包进带超时的 Future，避免挂死的 jar 爬虫
             // 永久占住搜索线程（池耗尽后搜索整体停摆）。超时按失败分支发完成事件，保证计数扣减。
-            ExecutorService executor = Executors.newSingleThreadExecutor();
-            Future<String> future = executor.submit(new Callable<String>() {
+            // V10：复用共用缓存池，不再每次新建单线程池——不响应中断的爬虫滞留的线程 60s 空闲后回收，
+            // 守护线程也不阻塞进程退出；共用池永不 shutdown，不要在 finally 里关它。
+            Future<String> future = type3SearchPool.submit(new Callable<String>() {
                 @Override
                 public String call() throws Exception {
                     Spider sp = ApiConfig.get().getCSP(sourceBean);
@@ -910,15 +925,10 @@ public class SourceViewModel extends ViewModel {
                 search = future.get(15, TimeUnit.SECONDS);
             } catch (TimeoutException e) {
                 e.printStackTrace();
+                LOG.i("type-3 search timeout, spider may not respond to interrupt: " + sourceBean.getKey());
                 future.cancel(true);
             } catch (InterruptedException | ExecutionException e) {
                 e.printStackTrace();
-            } finally {
-                try {
-                    executor.shutdown();
-                } catch (Throwable th) {
-                    th.printStackTrace();
-                }
             }
             if (!TextUtils.isEmpty(search)) {
                 json(searchResult, search, sourceBean.getKey(), serial);
@@ -1133,6 +1143,12 @@ public class SourceViewModel extends ViewModel {
         });
     }
     private static final ConcurrentHashMap<String, String> extendCache = new ConcurrentHashMap<>();
+    /**
+     * 在途的 extend 取回请求：同 key 的并发调用只发一次 HTTP，取回后批量分发给所有登记的回调（V9）。
+     * value 是登记的回调列表；取回后从 map 移除并快照分发，移除后新到的同 key 调用会重新成为“首个”去取
+     * （此时缓存一般已命中，getFixUrl 直接返回缓存值，不会重复发请求）。
+     */
+    private static final ConcurrentHashMap<String, List<ExtendReady>> extendInflight = new ConcurrentHashMap<>();
 
     /** extend 取回后的回调（不用 java.util.function，避免 minSdk 23 的可利用性差异） */
     private interface ExtendReady {
@@ -1152,10 +1168,21 @@ public class SourceViewModel extends ViewModel {
      */
     private void withFixedExtend(final String rawExtend, final ExtendReady next) {
         final String extend = rawExtend == null ? "" : rawExtend;
+        final String key = MD5.string2MD5(extend);
         final boolean cached = !extend.startsWith("http")
-                || extendCache.containsKey(MD5.string2MD5(extend));
+                || extendCache.containsKey(key);
         if (cached) {
             next.onReady(getFixUrl(extend));
+            return;
+        }
+        // V9 在途去重：同 key 已有请求在飞时只登记回调，不再重复发 HTTP
+        final List<ExtendReady> mine = new ArrayList<>();
+        mine.add(next);
+        List<ExtendReady> existing = extendInflight.putIfAbsent(key, mine);
+        if (existing != null) {
+            synchronized (existing) {
+                existing.add(next);
+            }
             return;
         }
         fixUrlPool.execute(() -> {
@@ -1166,7 +1193,23 @@ public class SourceViewModel extends ViewModel {
                 fixed = extend;
             }
             final String out = fixed;
-            mainHandler.post(() -> next.onReady(out));
+            List<ExtendReady> all = extendInflight.remove(key);
+            final List<ExtendReady> snapshot;
+            if (all == null) {
+                snapshot = mine;
+            } else {
+                synchronized (all) {
+                    snapshot = new ArrayList<>(all);
+                }
+            }
+            mainHandler.post(() -> {
+                for (ExtendReady cb : snapshot) {
+                    try {
+                        cb.onReady(out);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
         });
     }
 
