@@ -1,18 +1,18 @@
 {
- "versionCode": 49,
- "versionName": "2.3.13",
+ "versionCode": 50,
+ "versionName": "2.3.14",
  "forceUpdate": false,
- "releaseNote": "关于页再压缩一半并改为分段排版（小标题 + 正文四组）",
- "apkUrl": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.13/StarRiverTV-v2.3.13-release-universal.apk",
- "sha256": "c8a9362ce300783b390a0c819eae47e72c56234a3701255ad563d2cfe8d92b4e",
+ "releaseNote": "修点 logo 进关于页闪退：ScrollView 只能有一个直接子控件（v2.3.13 排版改动引入）；新增布局静态检查测试防回归",
+ "apkUrl": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.14/StarRiverTV-v2.3.14-release-universal.apk",
+ "sha256": "f7a6f51806a9aebd15b2ed3c7e3fa75a7c9114969903b8359d54fb05b1bc82b3",
  "apks": {
   "universalGenericNormal": {
-   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.13/StarRiverTV-v2.3.13-release-universal.apk",
-   "sha256": "c8a9362ce300783b390a0c819eae47e72c56234a3701255ad563d2cfe8d92b4e"
+   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.14/StarRiverTV-v2.3.14-release-universal.apk",
+   "sha256": "f7a6f51806a9aebd15b2ed3c7e3fa75a7c9114969903b8359d54fb05b1bc82b3"
   },
   "universalGenericPython": {
-   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.13/StarRiverTV-v2.3.13-release-universal-python.apk",
-   "sha256": "c4d2fed5312c1011bf4a161b3ea45a9d22b3e577a6e8de5e41e110378c8737c1"
+   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.14/StarRiverTV-v2.3.14-release-universal-python.apk",
+   "sha256": "728ec58d213ac9ac3948b06a75f27e2b673704a99140d41a16a2060c87285a4c"
   }
  }
 }
