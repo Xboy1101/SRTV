@@ -132,13 +132,86 @@
         android:paddingBottom="@dimen/vs_25"
         android:scrollbars="vertical">
 
+        <!-- 正文：一句简介 + 四组「小标题 / 正文」分段，替代原来一整块长文本 -->
         <TextView
             android:id="@+id/aboutContent"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:lineSpacingMultiplier="1.4"
-            android:paddingBottom="@dimen/vs_20"
+            android:lineSpacingMultiplier="1.35"
+            android:paddingBottom="@dimen/vs_14"
             android:text="@string/about_content"
+            android:textAppearance="@style/TextAppearance.Summer.Body"
+            android:textColor="@color/st_text_secondary" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_14"
+            android:letterSpacing="0.06"
+            android:text="@string/about_h_content"
+            android:textAppearance="@style/TextAppearance.Summer.Label"
+            android:textColor="?attr/color_theme"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_4"
+            android:lineSpacingMultiplier="1.35"
+            android:text="@string/about_p_content"
+            android:textAppearance="@style/TextAppearance.Summer.Body"
+            android:textColor="@color/st_text_primary" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_12"
+            android:letterSpacing="0.06"
+            android:text="@string/about_h_privacy"
+            android:textAppearance="@style/TextAppearance.Summer.Label"
+            android:textColor="?attr/color_theme"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_4"
+            android:lineSpacingMultiplier="1.35"
+            android:text="@string/about_p_privacy"
+            android:textAppearance="@style/TextAppearance.Summer.Body"
+            android:textColor="@color/st_text_primary" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_12"
+            android:letterSpacing="0.06"
+            android:text="@string/about_h_network"
+            android:textAppearance="@style/TextAppearance.Summer.Label"
+            android:textColor="?attr/color_theme"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_4"
+            android:lineSpacingMultiplier="1.35"
+            android:text="@string/about_p_network"
+            android:textAppearance="@style/TextAppearance.Summer.Body"
+            android:textColor="@color/st_text_primary" />
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_12"
+            android:letterSpacing="0.06"
+            android:text="@string/about_h_source"
+            android:textAppearance="@style/TextAppearance.Summer.Label"
+            android:textColor="?attr/color_theme"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/vs_4"
+            android:lineSpacingMultiplier="1.35"
+            android:text="@string/about_p_source"
             android:textAppearance="@style/TextAppearance.Summer.Body"
             android:textColor="@color/st_text_primary" />
     </ScrollView>

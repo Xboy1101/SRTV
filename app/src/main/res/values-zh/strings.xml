@@ -11,17 +11,15 @@
     <!-- 兜底渠道：GitHub Release 的 latest/download（HTTPS，UpdateMirrors 会自动套加速镜像） -->
     <string name="update_check_url_fallback" translatable="false">https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json</string>
     <string name="commercial_config_public_key"></string>
-    <string name="about_content">星河 TV
-
-基于开源 TVBox 项目改版的 Android TV 播放器，以 AGPL-3.0 发布，是 Summer TV 的衍生版本。
-
-内容：本应用只是播放器——不生产、不存储、不分发任何影视内容，也不内置任何内容源。点播站点、解析接口、直播源都来自你自己的配置，指向第三方服务，本项目不运营也不背书。
-
-隐私：无广告、统计、支付、推送 SDK，不申请广告 ID，不上传任何使用数据。配置、历史、收藏、播放偏好与崩溃日志都只存在本机；为把能播、清晰的源排在前面，本机会记录各站点与线路的起播成败、耗时和实测画质，同样不上传。
-
-联网：首页榜单与海报走豆瓣公开接口（不带账号或设备标识）；检查更新走 HTTPS（jsDelivr 与 GitHub Releases），也可用下方按钮随时手动检查；仅当网络对媒体域名返回 FakeIP 时，才按需向公共 DoH 查询真实地址。
-
-开源：基于 CatVodTVOfficial/TVBoxOSC 与 takagen99/Box，经 Summer TV 分支衍生。获得本安装包者有权获取对应的完整源码，详见 LICENSE 与 NOTICE.md。</string>
+    <string name="about_content">TVBox 改版的 Android TV 播放器，AGPL-3.0，Summer TV 衍生。</string>
+    <string name="about_h_content">内容</string>
+    <string name="about_p_content">只做播放：不提供、不存储、不分发任何影视内容，也不内置任何源。站点与直播源均来自你的配置。</string>
+    <string name="about_h_privacy">隐私</string>
+    <string name="about_p_privacy">无广告、统计、支付与推送 SDK，不申请广告 ID，不上传使用数据。历史、收藏与站点质量统计只存本机。</string>
+    <string name="about_h_network">联网</string>
+    <string name="about_p_network">榜单与海报走豆瓣公开接口；检查更新走 HTTPS（jsDelivr / GitHub Releases），可手动触发；仅 FakeIP 网络按需解析。</string>
+    <string name="about_h_source">开源</string>
+    <string name="about_p_source">基于 CatVodTVOfficial/TVBoxOSC 与 takagen99/Box。源码获取方式见 LICENSE 与 NOTICE.md。</string>
     <string name="vod_wrong_source">播错了</string>
     <string name="about_player">播放内核：%1$s</string>
     <string name="about_version">版本：v%1$s</string>
