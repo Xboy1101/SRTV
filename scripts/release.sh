@@ -216,12 +216,17 @@ done
 if [ "$push_ok" = 1 ]; then
   ok "已推送 srtv main"
   PUSHED=1
-  # jsDelivr 对 @main 有缓存（可达数小时）：推完立刻请求刷新，否则应用查到的还是旧清单
-  if curl -fsS --max-time 25 "https://purge.jsdelivr.net/gh/$GH_REPO@main/update.json" >/dev/null 2>&1; then
-    ok "jsDelivr 缓存已刷新"
-  else
-    warn "jsDelivr 缓存刷新失败（清单可能延迟数小时才生效）"
-  fi
+  # jsDelivr 对 @main 有缓存（可达数小时）：推完立刻请求刷新，否则应用查到的还是旧清单。
+  # purge 接口返回 JSON 带 "status": "finished" 才算成功；失败只影响生效速度，只警告不中断。
+  purged=0
+  for i in 1 2 3; do
+    if curl -fsS --max-time 25 "https://purge.jsdelivr.net/gh/$GH_REPO@main/update.json" 2>/dev/null | grep -q '"status": "finished"'; then
+      purged=1
+      break
+    fi
+    [ "$i" -lt 3 ] && sleep 5
+  done
+  [ "$purged" = 1 ] && ok "jsDelivr 缓存已刷新" || warn "jsDelivr 缓存刷新失败（清单可能延迟数小时才生效）"
 else
   PUSHED=0
   warn "推送失败，最后一次错误："
@@ -285,7 +290,7 @@ if "__error__" in rel:
     if "__error__" in rel:
         print("    创建 Release 失败:", rel)
         print("    可稍后重试：./scripts/release.sh --skip-build")
-        sys.exit(0)
+        sys.exit(1)
     print("    已创建 Release", rel["html_url"])
 else:
     print("    Release 已存在，补传缺失的资源")
@@ -320,19 +325,46 @@ for path in (normal, python_apk, manifest):
 if failed:
     print("    有资产未上传成功：", ", ".join(failed))
     print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
+    sys.exit(1)
 PY
+  RELEASED=1
 else
   warn "跳过 GitHub Release（无 token）"
 fi
 
 # ---------------------------------------------------------------- 6. 校验
 say "校验对外地址"
+# 自建服务器刚上传的三个文件：非 200 即失败（上传成功后 404 说明服务端有问题）
 for u in "$PUBLIC/StarRiverTV-v$VERSION-release-universal.apk" \
          "$PUBLIC/StarRiverTV-v$VERSION-release-universal-python.apk" \
-         "$PUBLIC/update.json" "$PUBLIC/" ; do
+         "$PUBLIC/update.json" ; do
   code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
-  [ "$code" = "200" ] && ok "$code  $u" || warn "$code  $u"
+  [ "$code" = "200" ] && ok "$code  $u" || die "$code  $u"
 done
+code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$PUBLIC/" 2>/dev/null || echo 000)
+[ "$code" = "200" ] && ok "$code  $PUBLIC/" || warn "$code  $PUBLIC/"
+
+# SRTV 渠道：代码推成功才校验 jsDelivr 清单（允许 purge 后短暂延迟，最多等 1 分钟）；
+# Release 建成功才校验 SRTV Release 资产（GitHub 下载地址应 302 跳转到对象存储）
+if [ "${PUSHED:-0}" = 1 ]; then
+  manifest_ok=0
+  for i in 1 2 3; do
+    code=$(curl -sS -o /tmp/release-manifest.json -L --max-time 60 -w '%{http_code}' "https://cdn.jsdelivr.net/gh/$GH_REPO@main/update.json" 2>/dev/null || echo 000)
+    if [ "$code" = "200" ] && grep -q "\"versionCode\": $CODE" /tmp/release-manifest.json; then
+      manifest_ok=1
+      break
+    fi
+    [ "$i" -lt 3 ] && sleep 20
+  done
+  [ "$manifest_ok" = 1 ] && ok "200  jsDelivr update.json（versionCode $CODE）" || warn "jsDelivr 清单仍未更新（缓存未刷新），最多 12 小时后生效"
+fi
+if [ "${RELEASED:-0}" = 1 ]; then
+  for u in "https://github.com/$GH_REPO/releases/download/v$VERSION/StarRiverTV-v$VERSION-release-universal.apk" \
+           "https://github.com/$GH_REPO/releases/download/v$VERSION/StarRiverTV-v$VERSION-release-universal-python.apk" ; do
+    code=$(curl -sS -o /dev/null -I --max-time 60 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
+    [ "$code" = "302" ] && ok "$code  $u" || die "$code  $u"
+  done
+fi
 
 printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" "$CODE"
 printf "  下载页   %s/\n" "$PUBLIC"
