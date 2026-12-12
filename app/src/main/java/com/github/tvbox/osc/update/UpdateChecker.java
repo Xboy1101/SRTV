@@ -104,7 +104,8 @@ public final class UpdateChecker {
                                     if (parsed.isValid()) {
                                         info = parsed;
                                         anyDefinitive = true;
-                                        UpdateMirrors.remember(prefix);
+                                        // 不在这里记 preferred：清单小文件连通不代表 APK 大文件下载快，
+                                        // 首选源只由 UpdateDownloader 按实测下载速度决定。
                                         break;
                                     }
                                     // 不合法的 update.json：记一笔，继续试下一个源
