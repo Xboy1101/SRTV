@@ -34,6 +34,16 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     @Override
     public void attachToPlayer(@NonNull AbstractPlayer player) {
         this.mMediaPlayer = player;
+        // surface 已可用时立即交给播放器，不等下一次 available 回调
+        if (mSurface != null) {
+            player.setSurface(mSurface);
+        } else if (isAvailable()) {
+            mSurfaceTexture = getSurfaceTexture();
+            if (mSurfaceTexture != null) {
+                mSurface = new Surface(mSurfaceTexture);
+                player.setSurface(mSurface);
+            }
+        }
     }
 
     @Override
@@ -68,11 +78,18 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public void release() {
-        if (mSurface != null)
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setSurface(null);
+            mMediaPlayer = null;
+        }
+        if (mSurface != null) {
             mSurface.release();
-
-        if (mSurfaceTexture != null)
+            mSurface = null;
+        }
+        if (mSurfaceTexture != null) {
             mSurfaceTexture.release();
+            mSurfaceTexture = null;
+        }
     }
 
     @Override
@@ -84,7 +101,14 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
     @Override
     public void onSurfaceTextureAvailable(SurfaceTexture surfaceTexture, int width, int height) {
         if (mSurfaceTexture != null) {
+            // 复用旧 texture 时也要把 surface 重新挂回播放器
             setSurfaceTexture(mSurfaceTexture);
+            if (mSurface == null) {
+                mSurface = new Surface(mSurfaceTexture);
+            }
+            if (mMediaPlayer != null) {
+                mMediaPlayer.setSurface(mSurface);
+            }
         } else {
             mSurfaceTexture = surfaceTexture;
             mSurface = new Surface(surfaceTexture);
@@ -101,6 +125,10 @@ public class TextureRenderView extends TextureView implements IRenderView, Textu
 
     @Override
     public boolean onSurfaceTextureDestroyed(SurfaceTexture surface) {
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setSurface(null);
+        }
+        // 返回 false 保留 texture 供复用，release() 时统一释放并置空
         return false;
     }
 

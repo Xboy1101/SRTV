@@ -2,7 +2,6 @@ package com.github.tvbox.osc.player.render;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.PixelFormat;
 import android.util.AttributeSet;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -35,12 +34,17 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
         mMeasureHelper = new MeasureHelper();
         SurfaceHolder surfaceHolder = getHolder();
         surfaceHolder.addCallback(this);
-        surfaceHolder.setFormat(PixelFormat.RGBA_8888);
+        // 不固定 RGBA_8888：HDR 直出需要系统按内容协商格式，写死格式可能挡 HDR
     }
 
     @Override
     public void attachToPlayer(@NonNull AbstractPlayer player) {
         this.mMediaPlayer = player;
+        // surface 已就绪时立即挂载，不等下一次 surfaceChanged
+        SurfaceHolder holder = getHolder();
+        if (holder != null && holder.getSurface() != null && holder.getSurface().isValid()) {
+            player.setDisplay(holder);
+        }
     }
 
     @Override
@@ -75,7 +79,10 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     @Override
     public void release() {
-
+        if (mMediaPlayer != null) {
+            mMediaPlayer.setDisplay(null);
+            mMediaPlayer = null;
+        }
     }
 
     @Override
@@ -86,9 +93,9 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
-        /*if (mMediaPlayer != null) {
+        if (mMediaPlayer != null) {
             mMediaPlayer.setDisplay(holder);
-        }*/
+        }
     }
 
     @Override
@@ -100,8 +107,9 @@ public class SurfaceRenderView extends SurfaceView implements IRenderView, Surfa
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
-        /*if (mMediaPlayer != null) {
+        // 销毁后解绑，避免播放器继续往已销毁的 surface 送帧黑屏
+        if (mMediaPlayer != null) {
             mMediaPlayer.setDisplay(null);
-        }*/
+        }
     }
 }

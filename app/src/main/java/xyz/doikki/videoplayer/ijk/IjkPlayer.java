@@ -27,6 +27,22 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     protected IjkMediaPlayer mMediaPlayer;
     private int mBufferedPercent;
+    private volatile int lastErrorCode = 0;
+    private volatile int lastErrorExtra = 0;
+
+    public int getLastErrorCode() {
+        return lastErrorCode;
+    }
+
+    public int getLastErrorExtra() {
+        return lastErrorExtra;
+    }
+
+    private void notifyError(int code, String msg) {
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onError(code, msg);
+        }
+    }
     protected final Context mAppContext;
 
     public IjkPlayer(Context context) {
@@ -35,6 +51,14 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void initPlayer() {
+        if (mMediaPlayer != null) {
+            IjkMediaPlayer old = mMediaPlayer;
+            mMediaPlayer = null;
+            try {
+                old.release();
+            } catch (Exception ignored) {
+            }
+        }
         mMediaPlayer = new IjkMediaPlayer();
         //native日志
         IjkMediaPlayer.native_setLogLevel(VideoViewManager.getConfig().mIsEnableLog ? IjkMediaPlayer.IJK_LOG_INFO : IjkMediaPlayer.IJK_LOG_SILENT);
@@ -54,6 +78,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
+        if (mMediaPlayer == null) return;
         try {
             Uri uri = Uri.parse(path);
             if (ContentResolver.SCHEME_ANDROID_RESOURCE.equals(uri.getScheme())) {
@@ -69,6 +94,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.setDataSource(new RawDataSourceProvider(fd));
         } catch (Exception e) {
@@ -78,6 +104,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void pause() {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.pause();
         } catch (IllegalStateException e) {
@@ -87,6 +114,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void start() {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.start();
         } catch (IllegalStateException e) {
@@ -96,6 +124,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void stop() {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.stop();
         } catch (IllegalStateException e) {
@@ -105,6 +134,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void prepareAsync() {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
@@ -114,6 +144,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void reset() {
+        if (mMediaPlayer == null) return;
         mMediaPlayer.reset();
         mMediaPlayer.setOnVideoSizeChangedListener(this);
         setOptions();
@@ -121,11 +152,12 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public boolean isPlaying() {
-        return mMediaPlayer.isPlaying();
+        return mMediaPlayer != null && mMediaPlayer.isPlaying();
     }
 
     @Override
     public void seekTo(long time) {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.seekTo((int) time);
         } catch (IllegalStateException e) {
@@ -135,17 +167,21 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void release() {
-        mMediaPlayer.setOnErrorListener(null);
-        mMediaPlayer.setOnCompletionListener(null);
-        mMediaPlayer.setOnInfoListener(null);
-        mMediaPlayer.setOnBufferingUpdateListener(null);
-        mMediaPlayer.setOnPreparedListener(null);
-        mMediaPlayer.setOnVideoSizeChangedListener(null);
+        // 先保存局部变量并置空字段，旧释放线程不会误放紧接着新建的 player
+        final IjkMediaPlayer player = mMediaPlayer;
+        mMediaPlayer = null;
+        if (player == null) return;
+        player.setOnErrorListener(null);
+        player.setOnCompletionListener(null);
+        player.setOnInfoListener(null);
+        player.setOnBufferingUpdateListener(null);
+        player.setOnPreparedListener(null);
+        player.setOnVideoSizeChangedListener(null);
         new Thread() {
             @Override
             public void run() {
                 try {
-                    mMediaPlayer.release();
+                    player.release();
                 } catch (Exception e) {
                     e.printStackTrace();
                 }
@@ -155,12 +191,12 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public long getCurrentPosition() {
-        return mMediaPlayer.getCurrentPosition();
+        return mMediaPlayer == null ? 0 : mMediaPlayer.getCurrentPosition();
     }
 
     @Override
     public long getDuration() {
-        return mMediaPlayer.getDuration();
+        return mMediaPlayer == null ? 0 : mMediaPlayer.getDuration();
     }
 
     @Override
@@ -170,53 +206,56 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void setSurface(Surface surface) {
-        mMediaPlayer.setSurface(surface);
+        if (mMediaPlayer != null) mMediaPlayer.setSurface(surface);
     }
 
     @Override
     public void setDisplay(SurfaceHolder holder) {
-        mMediaPlayer.setDisplay(holder);
+        if (mMediaPlayer != null) mMediaPlayer.setDisplay(holder);
     }
 
     @Override
     public void setVolume(float v1, float v2) {
-        mMediaPlayer.setVolume(v1, v2);
+        if (mMediaPlayer != null) mMediaPlayer.setVolume(v1, v2);
     }
 
     @Override
     public void setLooping(boolean isLooping) {
-        mMediaPlayer.setLooping(isLooping);
+        if (mMediaPlayer != null) mMediaPlayer.setLooping(isLooping);
     }
 
     @Override
     public void setSpeed(float speed) {
-        mMediaPlayer.setSpeed(speed);
+        if (mMediaPlayer != null) mMediaPlayer.setSpeed(speed);
     }
 
     @Override
     public float getSpeed() {
-        return mMediaPlayer.getSpeed();
+        return mMediaPlayer == null ? 1f : mMediaPlayer.getSpeed();
     }
 
     @Override
     public long getTcpSpeed() {
-        return mMediaPlayer.getTcpSpeed();
+        return mMediaPlayer == null ? 0 : mMediaPlayer.getTcpSpeed();
     }
 
     @Override
     public boolean onError(IMediaPlayer mp, int what, int extra) {
-        mPlayerEventListener.onError(-1, "未知播放错误");
+        // 保留原始 what/extra，上层靠它区分网络错误与解码/格式错误
+        lastErrorCode = what;
+        lastErrorExtra = extra;
+        notifyError(what, "IJK 播放错误 what=" + what + " extra=" + extra);
         return true;
     }
 
     @Override
     public void onCompletion(IMediaPlayer mp) {
-        mPlayerEventListener.onCompletion();
+        if (mPlayerEventListener != null) mPlayerEventListener.onCompletion();
     }
 
     @Override
     public boolean onInfo(IMediaPlayer mp, int what, int extra) {
-        mPlayerEventListener.onInfo(what, extra);
+        if (mPlayerEventListener != null) mPlayerEventListener.onInfo(what, extra);
         return true;
     }
 
@@ -227,6 +266,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
 
     @Override
     public void onPrepared(IMediaPlayer mp) {
+        if (mPlayerEventListener == null) return;
         mPlayerEventListener.onPrepared();
         // 修复播放纯音频时状态出错问题
         if (!isVideo()) {
@@ -235,6 +275,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     }
 
     private boolean isVideo() {
+        if (mMediaPlayer == null) return false;
         IjkTrackInfo[] trackInfo = mMediaPlayer.getTrackInfo();
         if (trackInfo == null) return false;
         for (IjkTrackInfo info : trackInfo) {
@@ -249,7 +290,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     public void onVideoSizeChanged(IMediaPlayer mp, int width, int height, int sar_num, int sar_den) {
         int videoWidth = mp.getVideoWidth();
         int videoHeight = mp.getVideoHeight();
-        if (videoWidth != 0 && videoHeight != 0) {
+        if (videoWidth != 0 && videoHeight != 0 && mPlayerEventListener != null) {
             mPlayerEventListener.onVideoSizeChanged(videoWidth, videoHeight);
         }
     }

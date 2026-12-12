@@ -372,7 +372,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 释放播放器
      */
     public void release() {
-        if (!isInIdleState()) {
+        // 不再被 idle 状态短路：已 initPlayer/addDisplay 但 prepare 失败时
+        // 状态仍是 idle，player/renderView 同样要释放
+        if (!isInIdleState() || mMediaPlayer != null || mRenderView != null) {
             //释放播放器
             if (mMediaPlayer != null) {
                 mMediaPlayer.release();
@@ -403,6 +405,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             saveProgress();
             //重置播放进度
             mCurrentPosition = 0;
+            mVideoSize[0] = 0;
+            mVideoSize[1] = 0;
             //切换转态
             setPlayState(STATE_IDLE);
         }
@@ -456,6 +460,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         }
         addDisplay();
         startPrepare(true);
+        // reset() 会清掉播放器的 surface（Exo setVideoSurface(null)），
+        // 重新挂载渲染视图，避免重播黑屏
+        if (mRenderView != null && mMediaPlayer != null) {
+            mRenderView.attachToPlayer(mMediaPlayer);
+        }
     }
 
     /**
@@ -545,7 +554,9 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 停止播放
      */
     public void stopPlay() {
-        mMediaPlayer.stop();
+        if (mMediaPlayer != null) {
+            mMediaPlayer.stop();
+        }
     }
 
     /**

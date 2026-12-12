@@ -99,11 +99,22 @@ public final class ExoMediaSourceHelper {
     }
 
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache) {
-        return getMediaSource(uri, headers, isCache, -1);
+        return getMediaSource(uri, headers, isCache, -1, false);
     }
 
     @SuppressLint("UnsafeOptInUsageError")
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache, int errorCode) {
+        return getMediaSource(uri, headers, isCache, errorCode, false);
+    }
+
+    /**
+     * @param forceProgressive 本次请求强制按渐进式解析（无扩展名地址被误判 HLS
+     *                         后的单次回退）。按请求传参，不放单例全局标志，
+     *                         避免换片/并发时被下一条无关地址消费。
+     */
+    @SuppressLint("UnsafeOptInUsageError")
+    public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache,
+                                      int errorCode, boolean forceProgressive) {
         Uri contentUri = Uri.parse(uri);
         if ("rtmp".equals(contentUri.getScheme())) {
             return new ProgressiveMediaSource.Factory(new RtmpDataSource.Factory())
@@ -112,8 +123,7 @@ public final class ExoMediaSourceHelper {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
         int contentType = inferContentType(uri);
-        if (forceProgressiveOnce) {
-            forceProgressiveOnce = false;
+        if (forceProgressive) {
             contentType = C.TYPE_OTHER;
         }
         HttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
@@ -135,37 +145,40 @@ public final class ExoMediaSourceHelper {
                         .createMediaSource(MediaItem.fromUri(contentUri));
             default:
             case C.TYPE_OTHER:
-                return new ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(contentUri));
+                // 与解析失败回退路径统一 extractors 配置（含 HDMV DTS flag），
+                // TS/DTS 场景不再两套解析行为
+                return new ProgressiveMediaSource.Factory(factory, getExtractorsFactory())
+                        .createMediaSource(MediaItem.fromUri(contentUri));
         }
     }
 
+    /**
+     * 按 Uri path 的扩展名判断类型，query/fragment 里出现 .mpd/m3u8 字样不再误判；
+     * 仅保留 type=mpd 这个显式 query 参数作为 DASH 提示。
+     */
     @SuppressLint("UnsafeOptInUsageError")
     private int inferContentType(String fileName) {
-        String name = fileName.toLowerCase(java.util.Locale.ROOT);
-        if (name.contains(".mpd") || name.contains("type=mpd")) {
+        Uri uri = Uri.parse(fileName);
+        String path = uri.getPath();
+        String lowerPath = path == null ? "" : path.toLowerCase(java.util.Locale.ROOT);
+        if (lowerPath.endsWith(".mpd") || "mpd".equalsIgnoreCase(uri.getQueryParameter("type"))) {
             return C.TYPE_DASH;
         }
-        if (name.contains("m3u8") || name.contains(".m3u")) {
+        if (lowerPath.endsWith(".m3u8") || lowerPath.endsWith(".m3u")) {
             return C.TYPE_HLS;
         }
         // 明确的渐进式文件扩展名
-        if (name.matches(".*\\.(mp4|flv|mkv|mov|avi|webm|ts|mp3|aac|m4a|wma)(\\?.*)?$")) {
+        if (lowerPath.matches(".*\\.(mp4|flv|mkv|mov|avi|webm|ts|mp3|aac|m4a|wma)$")) {
             return C.TYPE_OTHER;
         }
         // 没有扩展名的 http(s) 直链：直播接口常返回 http://host/123456 这种地址，
         // 内容其实是 HLS 清单（302 跳转到 m3u8）。按渐进式解析会直接失败，这里按 HLS 处理，
-        // 若真的不是 HLS，onPlayerError 会用 setForceProgressiveOnce 回退一次。
-        if (name.startsWith("http://") || name.startsWith("https://")) {
+        // 若真的不是 HLS，onPlayerError 会以 forceProgressive 参数回退一次。
+        String scheme = uri.getScheme();
+        if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             return C.TYPE_HLS;
         }
         return C.TYPE_OTHER;
-    }
-
-    /** 下一次 getMediaSource 强制按渐进式解析（用于无扩展名地址的失败回退） */
-    private volatile boolean forceProgressiveOnce = false;
-
-    public void setForceProgressiveOnce(boolean force) {
-        this.forceProgressiveOnce = force;
     }
 
     @SuppressLint("UnsafeOptInUsageError")

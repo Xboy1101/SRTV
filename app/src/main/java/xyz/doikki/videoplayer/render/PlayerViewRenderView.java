@@ -27,6 +27,8 @@ import xyz.doikki.videoplayer.player.AbstractPlayer;
 public class PlayerViewRenderView extends PlayerView implements IRenderView {
 
     // private final MeasureHelper mMeasureHelper;
+    /** 视频原始宽高比，切回默认缩放时恢复，避免 16:9/4:3/裁剪的比例残留变形 */
+    private float videoAspectRatio = 0f;
 
     public PlayerViewRenderView(Context context) {
         this(context, null);
@@ -58,6 +60,9 @@ public class PlayerViewRenderView extends PlayerView implements IRenderView {
 
     @Override
     public void setVideoSize(int videoWidth, int videoHeight) {
+        if (videoWidth > 0 && videoHeight > 0) {
+            videoAspectRatio = (float) videoWidth / videoHeight;
+        }
     }
 
     @Override
@@ -70,9 +75,18 @@ public class PlayerViewRenderView extends PlayerView implements IRenderView {
         try {
             switch (scaleType) {
                 case 0:
-                default:
+                default: {
+                    // 恢复视频原始比例，清掉 16:9/4:3/裁剪模式改过的 content aspect ratio
+                    View surfaceView = getVideoSurfaceView();
+                    if (surfaceView != null && videoAspectRatio > 0) {
+                        ViewParent parent = surfaceView.getParent();
+                        if (parent instanceof AspectRatioFrameLayout) {
+                            onContentAspectRatioChanged((AspectRatioFrameLayout) parent, videoAspectRatio);
+                        }
+                    }
                     setResizeMode(RESIZE_MODE_FIT);
                     break;
+                }
                 case 3:
                     setResizeMode(RESIZE_MODE_ZOOM);
                     break;
@@ -104,10 +118,10 @@ public class PlayerViewRenderView extends PlayerView implements IRenderView {
                 }
                 case 5:
                     View surfaceView = getVideoSurfaceView();
-                    if (surfaceView != null) {
+                    if (surfaceView != null && getWidth() > 0 && getHeight() > 0) {
                         ViewParent parent = surfaceView.getParent();
                         if (parent instanceof AspectRatioFrameLayout) {
-                            onContentAspectRatioChanged((AspectRatioFrameLayout) parent, (float) ((float) getWidth() / getHeight()));
+                            onContentAspectRatioChanged((AspectRatioFrameLayout) parent, (float) getWidth() / getHeight());
                             setResizeMode(RESIZE_MODE_ZOOM);
                         }
                     }

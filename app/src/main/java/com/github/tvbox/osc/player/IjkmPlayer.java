@@ -30,14 +30,21 @@ import xyz.doikki.videoplayer.ijk.RawDataSourceProvider;
 public class IjkmPlayer extends IjkPlayer {
 
     private IJKCode codec = null;
+    private boolean liveMode = false;
 
     public IjkmPlayer(Context context, IJKCode codec) {
         super(context);
         this.codec = codec;
     }
 
+    /** 直播用小探测快速起播；点播用大探测保证高码率/DV/HDR 元数据探测完整 */
+    public void setLiveMode(boolean liveMode) {
+        this.liveMode = liveMode;
+    }
+
     @Override
     public void setOptions() {
+        if (mMediaPlayer == null) return;
         IJKCode codecTmp = this.codec == null ? ApiConfig.get().getCurrentIJKCode() : this.codec;
         LinkedHashMap<String, String> options = codecTmp.getOption();
         if (options != null) {
@@ -59,16 +66,38 @@ public class IjkmPlayer extends IjkPlayer {
         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_clear", 1);
         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "dns_cache_timeout", -1);
         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT,"safe",0);
-        // 起播提速：默认的探测参数在 10Mbps 直播流上会先啃十几秒数据才出画面，
-        // 这里把探测时长/探测大小压到 1 秒 / 1MB，并允许丢帧追直播进度
-        mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration", 1000000L);
-        mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize", 1048576L);
-        mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1L);
+        // 探测参数：直播压到 1 秒/1MB 快速起播；点播高码率 MKV/TS 与 DV/HDR
+        // 元数据需要更大探测（5 秒/5MB），压太小会探测不足黑屏/偏色。
+        // 用户配置里显式写了的项不覆盖。
+        if (!hasOption(options, "analyzeduration")) {
+            mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "analyzeduration",
+                    liveMode ? 1000000L : 5000000L);
+        }
+        if (!hasOption(options, "probesize")) {
+            mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "probesize",
+                    liveMode ? 1048576L : 5242880L);
+        }
+        if (!hasOption(options, "framedrop")) {
+            mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_PLAYER, "framedrop", 1L);
+        }
         super.setOptions();
+    }
+
+    private static boolean hasOption(LinkedHashMap<String, String> options, String name) {
+        if (options == null) return false;
+        for (String key : options.keySet()) {
+            String[] opt = key.split("\\|");
+            if (opt.length >= 2 && name.equals(opt[1].trim())) return true;
+        }
+        return false;
     }
 
     @Override
     public void setDataSource(String path, Map<String, String> headers) {
+        if (mMediaPlayer == null) return;
+        // 复制 headers：下面会移除 User-Agent，不能污染调用方的 Map（换内核重试会丢 UA）
+        Map<String, String> copiedHeaders = headers == null ? null
+                : new java.util.HashMap<>(headers);
         try {
             if (path != null && !TextUtils.isEmpty(path)) {
                 if(path.startsWith("rtsp")){
@@ -93,9 +122,13 @@ public class IjkmPlayer extends IjkPlayer {
                     }
                 }
             }
-            setDataSourceHeader(headers);
+            setDataSourceHeader(copiedHeaders);
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            // 出错后不要继续 super.setDataSource，避免二次错误/不一致状态
+            if (mPlayerEventListener != null) {
+                mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            }
+            return;
         }
         //mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "ijkio,ffio,async,cache,crypto,file,http,https,ijkhttphook,ijkinject,ijklivehook,ijklongurl,ijksegment,ijktcphook,pipe,rtp,tcp,tls,udp,ijkurlhook,data");
         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "protocol_whitelist", "ijkio,ffio,async,cache,crypto,file,dash,http,https,ijkhttphook,ijkinject,ijklivehook,ijklongurl,ijksegment,ijktcphook,pipe,rtp,tcp,tls,udp,ijkurlhook,data,concat,subfile,ffconcat");
@@ -105,7 +138,7 @@ public class IjkmPlayer extends IjkPlayer {
 //        } catch (Exception ignored) {
 //
 //        }
-        super.setDataSource(path, headers);
+        super.setDataSource(path, copiedHeaders);
     }
 
     private String encodeSpaceChinese(String str) throws UnsupportedEncodingException {
@@ -119,10 +152,13 @@ public class IjkmPlayer extends IjkPlayer {
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.setDataSource(new RawDataSourceProvider(fd));
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            if (mPlayerEventListener != null) {
+                mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            }
         }
     }
     private void setDataSourceHeader(Map<String, String> headers) {
@@ -148,6 +184,7 @@ public class IjkmPlayer extends IjkPlayer {
         }
     }
     public TrackInfo getTrackInfo() {
+        if (mMediaPlayer == null) return null;
         IjkTrackInfo[] trackInfo = mMediaPlayer.getTrackInfo();
         if (trackInfo == null) return null;
         TrackInfo data = new TrackInfo();
@@ -179,11 +216,11 @@ public class IjkmPlayer extends IjkPlayer {
     }
 
     public void setTrack(int trackIndex) {
-        mMediaPlayer.selectTrack(trackIndex);
+        if (mMediaPlayer != null) mMediaPlayer.selectTrack(trackIndex);
     }
 
     public void setOnTimedTextListener(IMediaPlayer.OnTimedTextListener listener) {
-        mMediaPlayer.setOnTimedTextListener(listener);
+        if (mMediaPlayer != null) mMediaPlayer.setOnTimedTextListener(listener);
     }
 
 }
