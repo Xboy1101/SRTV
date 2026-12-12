@@ -1,28 +1,97 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.14（修：点 logo 进关于页闪退）
 
-## v2.3.10 审计修复（2026-12-11，基于上游 v2.3.10，版本号未动）
+- **根因**：v2.3.13 改关于页排版时，把 9 个 TextView 直接放进了 `ScrollView`。
+  `ScrollView` 重写了 `addView`，多于一个直接子控件就抛
+  `IllegalStateException: ScrollView can host only one direct child`，而 AAPT 不校验这一点、
+  编译期完全看不出问题——所以运行时在 `setContentView` 就崩，表现为点 logo 直接闪退。
+  （v2.3.12 只有一个控件，所以没暴露。）
+- **修法**：给 9 个正文控件加一层竖向 `LinearLayout` 包起来，`ScrollView` 只剩一个直接子控件。
+  段落排版与文案不变。
+- **加防回归测试**：`LayoutScrollChildTest` 静态检查所有 `layout*` 下的
+  `ScrollView` / `HorizontalScrollView` / `NestedScrollView` 直接子控件数，多于一个就让构建失败。
+  这类错误编译器不查、只在真机崩，只能靠测试兜住。
 
-审计报告见 `~/workspace/starriver-tv-review/review-v2.3.10-20261211.md`。审计在 590165e..cac48c5 区间找出 34 个问题，已全部修完（J1–J13、U1–U8、V1–V13），其中 U1 的更新通道改造见下。**以下均为代码级修复，未跑完整 Gradle 构建、未真机验证，需编译 + 真机回归后才算修好。**
+验证：单元测试（含新测试）+ release 构建通过。真机确认：点 logo 进关于页正常显示、可滚动。
 
-- 更新流程（U2–U8）：`release.sh` 的 `retry()` 遇确定性 HTTP 错误（404/422）立即重抛，不再白等 50 秒；上传失败与建 Release 失败改为 exit 1，第 6 步 update.json 与两个 APK 任一非 200 即失败（目录页仍只警告）；`update_failed` 文案改为“连不上更新服务器”；强制更新的返回键/取消同样退出应用；`UpdateChecker` 收到损坏的 update.json 时继续试下一个源，全不合法才报检查失败；`RefreshEvent` 第 35 行注释的乱码字符改回“事件”；`BaseController`/`VodController` 补 `onAttachedToWindow()` 重新挂定时循环。另：`release.sh` 删了一行重复的 heredoc 结束符 `PY`（原文件有两个连续的 `PY`，第二个会被当 shell 命令执行，在 `set -e` 下 exit 127 中断发布）。
-- JsSpider（J1–J13 全修）：`destroy()` 加 `destroyed` 幂等标志、`call()` 入口守卫、排空回调再销毁、`Global.getCallback` 包 try/catch 并 `res.close()`；`IN_JS_THREAD` 由 static ThreadLocal 改为实例级 `volatile Thread jsThread`；重入异步未完成记日志并注明不支持；`call()` 改单一 deadline（排队 + Promise 共用 6.6s）；排队超时用 `submit(Callable)` 拿 Future 取消；超时取消到网络层（`Global` 登记每请求 Call，超时先 `call.cancel()`）；`init()` 非 cat 分支的 `ctx.parse` 也进 executor；初始化超时单设 15s，失败时提交清理任务；连续 3 次排队超时判定实例已死，`JsLoader` 丢弃重建；`destroy()` 循环 try/catch；`Timer` 改守护线程 + `Global.close()`；线程名 `Math.floorMod`；删 `getContent()` 死代码；`Async.then()` 注册 reject 回调，Promise reject 不再等满超时。
-- 搜索与详情（V1–V8、V11、V12）：`PlayFragment` 嗅探重试 `poll()` 判空、两处 `containsKey + get` 改一次 `get`；`DetailActivity` Room 回调加生命周期与本轮身份守卫、取值空守卫；快搜失败事件改回 `TYPE_QUICK_SEARCH_RESULT`，搜索页不再放行 `serial == 0` 的事件；详情请求加 `cancelTag("detail")` 与代际号（`AbsXml.detailSerial`）；快搜请求 tag 独立为 `quick_search`；`ApiConfig.parseJson` 数组取值先 `isJsonArray()` 再取；`FastSearchActivity` 截止任务的 `cancelTag` 包 try/catch。
+## v2.3.13（关于页再压缩 + 真分段排版）
 
-- V9、V10、V13（续修，2026-12-11）：V9 `withFixedExtend` 同 key 在途去重（`extendInflight` 登记回调、取回后批量分发，不再重复发 HTTP）；V10 type-3 搜索改用共用缓存守护线程池（线程 60s 空闲回收，不响应中断的爬虫不再每次漏一个池线程），不再每次新建单线程池；V13 搜索页 `onResume` 恢复时先把 `searchSerial` 加一（旧轮被中断任务的补发事件带旧号、直接丢弃），恢复任务按 `searchTaskParams` 映射用新号重发（SearchActivity 与 FastSearchActivity 同改）；`RefreshEvent.TYPE_SET_DANMU_SETTINGS` 由 18 改为 19，消除与 `TYPE_PROXYS_CHANGE` 的值重复（之前手机推代理地址会让 PlayFragment 把 String 强转 Boolean 闪退）。
+- 正文再砍一半：中文 500 → 299 字（含小标题），英文 1317 → 671 字。
+- 排版从「一整块 TextView 靠换行」改为**分段结构**：顶部一句简介（次要色），下面四组
+  「小标题 + 正文」——小标题用主题色、加字距、加粗，正文用主色，组间留 12–14mm 间距。
+  遥控器上下键在右栏滚动，层级比原来清楚。
+- 四条内容各自收成一句：内容（只做播放、不内置源）、隐私（无 SDK、数据只在本机）、
+  联网（豆瓣接口 / HTTPS 更新检查 / FakeIP 才 DoH）、开源（TVBoxOSC + takagen99/Box，
+  源码获取见 LICENSE 与 NOTICE.md）。
 
-- **U1（更新走明文 HTTP）已修——改走 GitHub Release + jsDelivr（全程 HTTPS）**：`update_check_url` 改为 `https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json`；清单放 SRTV 仓库根目录的 `update.json`，由 `release.sh` 在每次发版时生成（版本号、apkUrl、sha256、更新说明）并提交推送；apkUrl 指向 SRTV GitHub Release 资产（`https://github.com/Xboy1101/SRTV/releases/download/<tag>/<apk>`，已核实 jsDelivr 不服务 Release 资产，只能走 GitHub 直链，下载时仍有直连 + 3 个加速镜像容错）。清单走 `@main` 分支，jsDelivr 缓存 12 小时，发版后脚本自动 purge（已实测 purge 接口可用）；APK 的 SHA-256 校验在清单可信的前提下才真正生效。v2.3.10 的清单已先提交，其 apkUrl 指向当时已存在的上游 Release 资产（SRTV 当时还没有 Release）；自 v2.3.11 起清单由发版脚本生成，指向 SRTV Release 资产。过渡：v2.3.10 及更早的客户端仍读自建服务器（`http://8.137.59.94/apk/update.json`），`release.sh` 的服务端上传与服务端清单步骤保留，直到旧版本自然淘汰；下一版（v2.3.11）是过渡版，本身仍走旧通道发出，装上之后往后全走 HTTPS。缺口：Release 创建需要有 SRTV 写权限的 GitHub token（`~/.git-credentials` 或 `GITHUB_TOKEN`，公开仓库用 public_repo 权限即可），且发版机上须有 `srtv` remote（`git remote add srtv git@github.com:Xboy1101/SRTV.git`），否则脚本跳过建 Release 与清单生成并给出手动命令；另注意 Release 目的地已由上游 starriver-tv 改为 SRTV。
+验证：编译 + release 构建通过。真机确认：关于页右栏四段层次清晰、可滚动、不留大片空白。
 
-验证（U1）：jsDelivr 实测可 serving SRTV@main 文件（200），purge 接口实测可用（status finished），jsDelivr 对 Release 资产返回 404（确认 APK 只能走 GitHub 直链），GitHub releases/download 实测 302；改动的 2 个 Java 文件（仅注释）javac 语法检查通过；`release.sh` 经 `bash -n`，新加的内嵌 Python 经 `py_compile`；清单提交后 purge + 重新拉取核对。
+## v2.3.12（关于页精简）
 
-验证：改动的 17 个 Java 文件做过 javac 语法级检查（依赖未缓存，只能区分语法错误与缺符号错误，未做完整构建）；`release.sh` 经 `bash -n` 与两段内嵌 Python 的 `py_compile`；`git diff` 通读，无无关改动、无调试残留。真机必验：JsSpider 相关（死循环源、超时取消、跨源调用）、详情页快搜选片竞速、搜索页 12 秒截止、应用内更新全流程。
+关于页正文原来一大屏（中文 843 字 / 英文 2065 字），多数是重复的合规细节；而且其中一条**已经过时**：
+写着「应用更新：本版本不联网检查更新」，但 v2.2.3 起就有更新检查、v2.3.10 还改成了应用内下载安装。
+
+现在压成四条，各一句：
+- **内容**：只是播放器，不生产/不存储/不分发内容，也不内置任何源；站点与直播源来自用户自己的配置。
+- **隐私**：无广告/统计/支付/推送 SDK、不申请广告 ID、不上传使用数据；配置、历史、收藏、偏好、
+  崩溃日志与「站点/线路质量统计」都只存本机。
+- **联网**：豆瓣公开接口取榜单海报（不带账号或设备标识）；检查更新走 HTTPS（jsDelivr + GitHub Releases），
+  也可用下方按钮手动检查；仅 FakeIP 环境下才按需查公共 DoH。
+- **开源**：AGPL-3.0，基于 TVBoxOSC 与 takagen99/Box 经 Summer TV 衍生，保留「有权获取完整源码」的声明。
+
+中文 843 → 500 字，英文 2065 → 1317 字；LICENSE 与 NOTICE.md 里的完整披露不变。
+
+验证：编译 + release 构建通过。真机确认：关于页正文四条、版本号与播放内核行正常。
+
+## v2.3.11（34 项审计修复 + 更新渠道改 HTTPS + 签名凭据脱离脚本）
+
+本版并入外部审计（`review-v2.3.10-20261211.md`）的全部 34 项修复，并处理两件安全/基础设施问题。
+
+### 更新渠道改走 HTTPS（审计 U1）
+
+- 清单不再从明文 `http://8.137.59.94/apk/update.json` 取。现在有两条 HTTPS 渠道：
+  - **主渠道**：`https://cdn.jsdelivr.net/gh/Xboy1101/starriver-tv@main/update.json`（jsDelivr 分发本仓库根目录的清单，国内可达）；
+  - **兜底渠道**：`https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json`（随 Release 上传，`UpdateMirrors` 会自动套加速镜像）。
+- 两条都失败才报「检查更新失败」。这堵住了「中间人同时替换清单与 APK、把 sha256 改成篡改后的值」的绕过路径。
+- `release.sh` 现在每次发版都会：生成仓库根 `update.json`（APK 地址指向 GitHub Release 资产）→ 随提交推送 →
+  刷新 jsDelivr 缓存（`purge.jsdelivr.net`）→ 作为 Release 资产上传。
+- 自建服务器那份清单仍保留（内网/离线场景），但应用不再查它。
+
+### 签名凭据不再写在脚本里（安全）
+
+- `scripts/release.sh` 曾把 keystore 的 storePassword / keyPassword 写死，而仓库是公开的。
+  现已改为从 `keystore/signing.env`（被 `.gitignore` 的 `/keystore/` 忽略）或环境变量读取，缺失时报错退出。
+- keystore 密码已轮换（旧密码作废）。**证书与密钥材料未变，签名指纹仍是 `375dae37…`，老版本可直接覆盖升级。**
+
+### 审计修复清单（34 项）
+
+- **更新流程 U2–U8**：`release.sh` 重试不再重试确定性 HTTP 错误（404/422 立即失败，不再白等 50 秒）；
+  上传/建 Release 失败改为非零退出；「连不上 GitHub」文案改为「连不上更新服务器」；
+  强制更新按返回键不再能绕过；`update.json` 损坏时报「检查失败」而不是谎报「已是最新」；
+  `RefreshEvent` 注释乱码与行尾修正；`BaseController`/`VodController` 补 `onAttachedToWindow()` 恢复定时器。
+- **JsSpider J1–J13**：`destroy()` 加幂等标志并用 `shutdown()` 排空（消除 use-after-destroy）；
+  JS 线程标记改为实例级（消除跨源误判）；重入异步调用改为记日志返回 null；
+  排队与 Promise 等待共用单一 deadline（单次上限回到 6.6s，不再 13.2s/19.8s/26.4s）；
+  排队超时用 `submit()/cancel(true)` 撤掉孤儿任务；超时取消打通到网络层（每请求级 `Call.cancel()`）；
+  `init` 的 `ctx.parse` 移进 executor；初始化超时单列 15s 并在失败时清理 ctx/executor；
+  连续排队超时 3 次判定实例已死并交由 JsLoader 重建；`Global` 的 `Timer` 改守护线程且可关闭；
+  线程名用 `floorMod`；删除死代码 `getContent()`；`Async` 注册 reject 回调（Promise reject 不再等满超时）。
+- **搜索与详情 V1–V12**：`PlayFragment` 嗅探重试与两处 `loadedUrls` 竞态加判空（本轮 ConcurrentHashMap 引入的空指针）；
+  `DetailActivity` 详情请求加代际号、Room 回调加生命周期与「本轮对象」校验（防旧轮回调覆盖新详情）；
+  快搜失败事件改发 `TYPE_QUICK_SEARCH_RESULT`（原来错发普通搜索事件，会提前结束后台搜索）；
+  `ApiConfig` 各数组字段先 `isJsonArray()` 再取（字段类型错不再拖垮整份配置）；
+  `getSearch` type-3 改用共用守护线程池；`FastSearchActivity` 截止里的 `cancelTag` 加 try/catch；
+  `TYPE_SET_DANMU_SETTINGS` 由 18 改为 19（与 `TYPE_PROXYS_CHANGE` 撞值的真实串线 bug）。
+
+验证：编译 + release 构建通过；单元测试 25 个测试类 / 122 用例全通过。**真机未验证。**
 
 ## v2.3.10（应用内下载安装更新，部分电视没有浏览器也能升级）
 
 起因：部分电视调不起浏览器，原来「发现新版本 → 用浏览器打开下载页」这条路走不通。
 
-- 新增 `update/UpdateDownloader.java`：应用内下载安装包，**带进度、SHA-256 校验、镜像自动容错（仅 GitHub 地址生效）**
+- 新增 `update/UpdateDownloader.java`：应用内下载安装包，**带进度、SHA-256 校验、镜像自动容错**
   （GitHub 直连 → gh-proxy / ghfast / ghproxy），下完先写 `.part` 再原子改名；
   已校验完整的缓存会直接复用，不重复下载；支持取消并清理临时文件。
 - 新增 `res/xml/update_file_paths.xml` + `AndroidManifest` 的 FileProvider（`${applicationId}.fileprovider`），

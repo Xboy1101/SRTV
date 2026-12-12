@@ -361,8 +361,10 @@ public class JsSpider extends Spider {
                 }
                 jsObject = null;
             });
-        } catch (RejectedExecutionException | RuntimeException e) {
+        } catch (RejectedExecutionException e) {
             LOG.i("JS destroy 提交失败（executor 已关闭）");
+        } catch (RuntimeException e) {
+            LOG.i("JS destroy 提交异常：" + e);
         }
     }
 

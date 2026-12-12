@@ -6,27 +6,21 @@
     <string name="commercial_config_url"></string>
     <string name="commercial_config_pin_primary" translatable="false"></string>
     <string name="commercial_config_pin_backup" translatable="false"></string>
-    <string name="update_check_url">https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json</string>
+    <!-- 主渠道：jsDelivr 分发本仓库（SRTV）根目录的 update.json（HTTPS，国内可达） -->
+    <string name="update_check_url" translatable="false">https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json</string>
+    <!-- 兜底渠道：GitHub Release 的 latest/download（HTTPS，UpdateMirrors 会自动套加速镜像）。
+         SRTV 暂无 Release，兜底先用上游 starriver-tv 的清单（与主渠道同一版本）；SRTV 有 Release 后改回 SRTV -->
+    <string name="update_check_url_fallback" translatable="false">https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json</string>
     <string name="commercial_config_public_key"></string>
-    <string name="about_content">Star River TV
-
-A customized Android TV player, forked from the open-source TVBox family (AGPL-3.0). Distributed by sideloading.
-
-Content notice: this app only provides a player, playback control and configuration management. It ships with no content sources at all - no on-demand site APIs, no parse endpoints, no live-stream addresses, no remote spider jar. You supply your own configuration address under About - Configuration address, and the app remembers it. Everything you load points to third-party services that this project neither operates nor endorses.
-
-Privacy: no third-party advertising, analytics, payment or push SDK is bundled, and no Advertising ID permission is requested. This build contains no ads, no analytics and no remote commercial configuration - the monetization layer added by the upstream fork was removed entirely. Nothing about your usage leaves the device.
-
-Douban: the home Featured pick and poster wall request Douban public endpoints for trending lists, synopses and posters, without any account or device identifier.
-
-Conditional public DoH: if your network returns transparent-proxy FakeIP addresses (198.18.0.0/15) for media domains, the app queries Alibaba (223.5.5.5) or Tencent (1.12.12.12) public DoH on demand to resolve real CDN addresses, falling back to system DNS if direct connection fails. Normal networks make no extra DoH requests.
-
-Updates: this build performs no update check over the network.
-
-Local quality stats: to rank playable sources first, the app records per-site and per-line start success, failures, probed video quality tier, start time, and per-work wrong-source exclusions on this device only. None of it is uploaded.
-
-Local data such as configuration, playback preferences, history, favourites, cache and crash logs stays on this device and is not uploaded automatically.
-
-Open source: based on CatVodTVOfficial/TVBoxOSC and takagen99/Box, via the Summer TV fork, licensed under AGPL-3.0. Recipients of this build are entitled to the corresponding complete source code. See LICENSE and NOTICE.md.</string>
+    <string name="about_content">An Android TV player forked from TVBox. AGPL-3.0, derived from Summer TV.</string>
+    <string name="about_h_content">Content</string>
+    <string name="about_p_content">Player only: no video content is provided, stored or distributed, and no sources are bundled. Sites and live streams come from your own configuration.</string>
+    <string name="about_h_privacy">Privacy</string>
+    <string name="about_p_privacy">No ad, analytics, payment or push SDKs; no advertising ID; no usage data uploaded. History, favourites and per-site quality stats stay on this device.</string>
+    <string name="about_h_network">Network</string>
+    <string name="about_p_network">Rankings and posters use Douban public endpoints; update checks use HTTPS (jsDelivr / GitHub Releases) and can be triggered manually; DoH only on FakeIP networks.</string>
+    <string name="about_h_source">Source</string>
+    <string name="about_p_source">Based on CatVodTVOfficial/TVBoxOSC and takagen99/Box. See LICENSE and NOTICE.md for how to obtain the source.</string>
     <string name="vod_wrong_source">Wrong Src</string>
     <string name="about_player">Player core: %1$s</string>
     <string name="about_version">Version: v%1$s</string>

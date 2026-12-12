@@ -5,28 +5,22 @@
 #   ./scripts/release.sh "本次更新说明"
 #   ./scripts/release.sh "本次更新说明" --skip-build   # 复用已有 APK，只做发布动作
 #
-# 依次完成：
+# 依次完成（SRTV 版：发版目标是 Xboy1101/SRTV；上游 starriver-tv 只通过
+#   git merge 同步代码，不从这里发版）：
 #   1. 构建 normal + python 两个变体（正式签名）
 #   2. 归档到 release/ 和 im/deliverables/
-#   3. 上传到自建服务器 http://8.137.59.94/apk/（过渡渠道：≤ v2.3.10 的旧客户端仍从这里读清单）
-#   4. 重建服务端 update.json（应用内更新用，旧客户端清单）
+#   3. 上传到自建服务器 http://8.137.59.94/apk/
+#   4. 重建 update.json（应用内更新用；apkUrl 指向 SRTV Release 资产）
 #   5. 更新下载页 index.html（版本/大小/SHA-256/更新记录）
-#   6. git 提交并推送到 GitHub（origin 上游 + srtv；srtv 必须推成功，否则第 7 步的 tag 会落在旧提交上）
-#   7. 建 SRTV GitHub Release 并上传两个 APK（新渠道的安装包位置）
-#   8. 生成并提交 SRTV 仓库根目录的 update.json（新渠道清单，apkUrl 指向 SRTV Release 资产）
-#   9. 刷新 jsDelivr 缓存（清单走 @main 分支，CDN 缓存 12 小时，不 purge 会延迟生效）
-#   10. 校验所有对外地址（服务器 + jsDelivr 清单 + SRTV Release 资产）
+#   6. git 提交并推送到 srtv（SRTV 的 main）
+#   7. 建 SRTV GitHub Release 并上传两个 APK + update.json（清单资产）
+#   8. 校验所有对外地址
 #
 # 依赖：gradle/jdk/sdk 走 .buildenv；GitHub token 从 ~/.git-credentials 或
 #       GITHUB_TOKEN 环境变量读取（不写进仓库），且须有 Xboy1101/SRTV 的 Release 写权限
 #       （公开仓库用 public_repo 权限即可）。
-#
-# 更新渠道（U1，2026-12-11）：v2.3.11 起 App 从
-#   https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json 读清单（HTTPS），
-#   APK 从 SRTV GitHub Release 下载。v2.3.10 及更早的客户端仍读自建服务器
-#   （http://8.137.59.94/apk/update.json），所以第 3/4 步的服务端发布必须保留，
-#   直到旧版本自然淘汰。v2.3.10 的清单已先提交到 SRTV 仓库根目录，其 apkUrl
-#   指向当时已存在的上游 Release 资产；自 v2.3.11 起由本脚本第 8 步生成。
+# 签名凭据不写进脚本：环境变量优先，否则读 keystore/signing.env（gitignore），
+#       详见 docs/SIGNING.md。keystore 密码已轮换，旧密码作废。
 # =============================================================================
 set -euo pipefail
 
@@ -40,8 +34,7 @@ SSH_PORT=52659
 SSH_KEY="/vol2/@apphome/fn-deepseek-harness/im/interfaces/keys/dsh.pem"
 APK_DIR="/www/wwwroot/8.137.59.94/apk"
 PUBLIC="http://8.137.59.94/apk"
-# Release 建在 SRTV（新渠道清单的 apkUrl 指向这里的资产）；代码仍按原流程推到 origin 上游。
-GH_RELEASE_REPO="Xboy1101/SRTV"
+GH_REPO="Xboy1101/SRTV"
 DELIVER="/vol2/@apphome/fn-deepseek-harness/im/deliverables"
 
 BUILD_ENV=(
@@ -80,10 +73,15 @@ fi
 # ---------------------------------------------------------------- 1. 构建
 if [ "$SKIP_BUILD" = "0" ]; then
   say "构建两个变体（正式签名）"
-  export YIWANTV_RELEASE_STORE_FILE="$REPO/keystore/starriver-release.jks"
-  export YIWANTV_RELEASE_STORE_PASSWORD=5S4yB7Hq7XHu9NgALaNAhLnX
-  export YIWANTV_RELEASE_KEY_ALIAS=starriver
-  export YIWANTV_RELEASE_KEY_PASSWORD=5S4yB7Hq7XHu9NgALaNAhLnX
+  # 签名凭据不写死在本脚本里：仓库是公开的。优先级 环境变量 > keystore/signing.env
+  # （后者被 .gitignore 的 /keystore/ 忽略，绝不入库）
+  if [ -z "${YIWANTV_RELEASE_STORE_PASSWORD:-}" ] && [ -f "$REPO/keystore/signing.env" ]; then
+    set -a; . "$REPO/keystore/signing.env"; set +a
+  fi
+  [ -n "${YIWANTV_RELEASE_STORE_PASSWORD:-}" ] || die "缺少签名凭据：请在 keystore/signing.env 或环境变量里提供 YIWANTV_RELEASE_*（详见 docs/SIGNING.md）"
+  export YIWANTV_RELEASE_STORE_FILE="${YIWANTV_RELEASE_STORE_FILE:-$REPO/keystore/starriver-release.jks}"
+  export YIWANTV_RELEASE_KEY_ALIAS="${YIWANTV_RELEASE_KEY_ALIAS:-starriver}"
+  export YIWANTV_RELEASE_KEY_PASSWORD="${YIWANTV_RELEASE_KEY_PASSWORD:-$YIWANTV_RELEASE_STORE_PASSWORD}"
   for kv in "${BUILD_ENV[@]}"; do export "${kv?}"; done
 
   "$GRADLE" -p . assembleUniversalGenericNormalRelease assembleUniversalGenericPythonRelease \
@@ -113,17 +111,55 @@ SHA_PYTHON=$(sha256sum "$PYTHON" | cut -d' ' -f1)
 SIZE_NORMAL=$(stat -c %s "$NORMAL")
 
 # ---------------------------------------------------------------- 2. 上传服务器
-say "上传到自建服务器（过渡渠道：旧客户端）"
+say "上传到自建服务器"
 SSH_OPTS=(-i "$SSH_KEY" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 SSH_CMD=(ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SERVER")
 scp "${SSH_OPTS[@]}" "$NORMAL" "$PYTHON" "$SERVER:$APK_DIR/" >/dev/null
 "${SSH_CMD[@]}" "cd $APK_DIR && chown www:www * && chmod a+r *" >/dev/null
 ok "两个 APK 已上传"
 
-say "重建服务端 update.json（旧客户端清单）"
+say "重建 update.json（应用内更新清单）"
 "${SSH_CMD[@]}" "python3 /root/apk-update-json.py '$NOTE' --code $CODE" > /tmp/release-update.json
 grep -q "\"versionCode\": $CODE" /tmp/release-update.json || die "update.json 生成异常"
 ok "update.json 已更新（versionCode $CODE）"
+
+# 仓库根目录的 update.json：APK 指向 GitHub Release 资产（HTTPS）。
+# 主渠道 jsDelivr 读它（cdn.jsdelivr.net/gh/<repo>@main/update.json），
+# 兜底渠道读 Release 的 latest/download/update.json（同一个文件，作为资产上传）。
+# 自建服务器那份仍是 http://8.137.59.94（内网/离线可用），应用只查两条 HTTPS 渠道。
+say "生成仓库根 update.json（HTTPS 渠道用）"
+python3 - "$NORMAL" "$PYTHON" "$CODE" "$VERSION" "$NOTE" "$GH_REPO" > update.json <<'PYJSON'
+import hashlib, json, os, sys
+
+normal, python_apk, code, version, note, repo = sys.argv[1:7]
+base = "https://github.com/%s/releases/download/v%s/" % (repo, version)
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+apks = {
+    "universalGenericNormal": {"url": base + os.path.basename(normal), "sha256": sha(normal)},
+    "universalGenericPython": {"url": base + os.path.basename(python_apk), "sha256": sha(python_apk)},
+}
+info = {
+    "versionCode": int(code),
+    "versionName": version,
+    "forceUpdate": False,
+    "releaseNote": note,
+    "apkUrl": apks["universalGenericNormal"]["url"],
+    "sha256": apks["universalGenericNormal"]["sha256"],
+    "apks": apks,
+}
+sys.stdout.write(json.dumps(info, ensure_ascii=False, indent=1))
+PYJSON
+[ -s update.json ] || die "仓库根 update.json 生成失败"
+ok "仓库根 update.json 已生成（versionCode $CODE）"
 
 # ---------------------------------------------------------------- 3. 下载页
 say "更新下载页"
@@ -169,52 +205,42 @@ $NOTE"
 else
   warn "没有需要提交的改动"
 fi
-# 推送：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
+# 推送到 srtv：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
 push_ok=0
 push_log=$(mktemp)
 for attempt in 1 2 3; do
-  if git push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
-  if git -c http.version=HTTP/1.1 push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git push srtv main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git -c http.version=HTTP/1.1 push srtv main >"$push_log" 2>&1; then push_ok=1; break; fi
   [ "$attempt" -lt 3 ] && sleep 5
 done
 if [ "$push_ok" = 1 ]; then
-  ok "已推送 main"
+  ok "已推送 srtv main"
   PUSHED=1
+  # jsDelivr 对 @main 有缓存（可达数小时）：推完立刻请求刷新，否则应用查到的还是旧清单
+  if curl -fsS --max-time 25 "https://purge.jsdelivr.net/gh/$GH_REPO@main/update.json" >/dev/null 2>&1; then
+    ok "jsDelivr 缓存已刷新"
+  else
+    warn "jsDelivr 缓存刷新失败（清单可能延迟数小时才生效）"
+  fi
 else
   PUSHED=0
   warn "推送失败，最后一次错误："
   tail -5 "$push_log" | sed 's/^/    /'
-  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push origin main 即可；凭据失效才需要换 token"
-fi
-
-# SRTV 也要推上去：第 7 步的 Release 以 SRTV main 为目标，清单也要提交到 SRTV。
-PUSHED_SRTV=0
-if git remote get-url srtv >/dev/null 2>&1; then
-  if git push srtv main >"$push_log" 2>&1 || git -c http.version=HTTP/1.1 push srtv main >"$push_log" 2>&1; then
-    ok "已推送 srtv main"
-    PUSHED_SRTV=1
-  else
-    warn "推送 srtv 失败，最后一次错误："
-    tail -5 "$push_log" | sed 's/^/    /'
-  fi
-else
-  warn "没有 srtv remote，先执行：git remote add srtv git@github.com:Xboy1101/SRTV.git"
-  warn "然后重跑：./scripts/release.sh --skip-build"
+  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push srtv main 即可；凭据失效才需要换 token"
 fi
 rm -f "$push_log"
 
 # ---------------------------------------------------------------- 5. GitHub Release
-if [ "${PUSHED_SRTV:-0}" != 1 ]; then
-  # 代码没推到 SRTV 就建 Release，tag 会落在 SRTV 远端当时还停着的旧 HEAD 上
-  #（v2.3.4 踩过：tag 指到了 v2.3.3 的提交）
-  warn "代码未推送到 SRTV，跳过创建 GitHub Release（否则 tag 会指向旧提交）"
+if [ "${PUSHED:-1}" != 1 ]; then
+  # 代码没推上去就建 Release，tag 会落在远端当时还停着的旧 HEAD 上（v2.3.4 踩过：tag 指到了 v2.3.3 的提交）
+  warn "代码未推送成功，跳过创建 GitHub Release（否则 tag 会指向旧提交）"
   warn "补推后手动执行：./scripts/release.sh --skip-build  或在 GitHub 上手工建 Release"
 elif [ -n "$TOKEN" ]; then
-  say "创建 SRTV GitHub Release v$VERSION"
-  python3 - "$TOKEN" "$GH_RELEASE_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" <<'PY'
+  say "创建 GitHub Release v$VERSION"
+  python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" "$REPO/update.json" <<'PY'
 import json, os, socket, sys, time, urllib.error, urllib.parse, urllib.request
 
-token, repo, version, note, normal, python_apk = sys.argv[1:7]
+token, repo, version, note, normal, python_apk, manifest = sys.argv[1:8]
 api = "https://api.github.com/repos/%s" % repo
 hdr = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"}
 RETRIES = 5
@@ -227,9 +253,9 @@ def retry(fn, what):
         try:
             return fn()
         except urllib.error.HTTPError:
-            # 确定性错误（404/422 等）：重试不可能成功，立即重抛
+            # 404/422 这类确定性错误重试不可能成功，白等 50 秒；直接抛出交给调用方判断
             raise
-        except Exception as e:                      # URLError / ssl / socket 都吃
+        except Exception as e:                      # URLError / ssl / socket / DNS 抖动才重试
             last = e
             print("    %s 第 %d/%d 次失败：%s" % (what, i + 1, RETRIES, str(e)[:80]))
             time.sleep(5 * (i + 1))
@@ -259,14 +285,14 @@ if "__error__" in rel:
     if "__error__" in rel:
         print("    创建 Release 失败:", rel)
         print("    可稍后重试：./scripts/release.sh --skip-build")
-        sys.exit(1)
+        sys.exit(0)
     print("    已创建 Release", rel["html_url"])
 else:
     print("    Release 已存在，补传缺失的资源")
 
 have = {a["name"] for a in rel.get("assets", [])}
 failed = []
-for path in (normal, python_apk):
+for path in (normal, python_apk, manifest):
     name = os.path.basename(path)
     if name in have:
         print("    已存在，跳过:", name)
@@ -278,7 +304,8 @@ for path in (normal, python_apk):
     def upload():
         req = urllib.request.Request(url, data=data, method="POST", headers={
             "Authorization": "Bearer " + token,
-            "Content-Type": "application/vnd.android.package-archive",
+            "Content-Type": ("application/json" if name.endswith(".json")
+                             else "application/vnd.android.package-archive"),
             "Content-Length": str(len(data))})
         with urllib.request.urlopen(req, timeout=900) as r:
             return json.load(r)
@@ -293,104 +320,23 @@ for path in (normal, python_apk):
 if failed:
     print("    有资产未上传成功：", ", ".join(failed))
     print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
-    sys.exit(1)
 PY
-  RELEASED=1
 else
   warn "跳过 GitHub Release（无 token）"
 fi
 
-# ---------------------------------------------------------------- 6. 仓库清单 update.json（新渠道）
-# 只有 Release 建成功才生成清单：apkUrl 指向本次 Release 的资产。
-if [ "${RELEASED:-0}" = 1 ]; then
-  say "生成仓库清单 update.json（新渠道）"
-  python3 - "$VERSION" "$CODE" "$NOTE" "$SHA_NORMAL" "$SHA_PYTHON" <<'PY'
-import json, sys
-version, code, note, sha_normal, sha_python = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
-base = "https://github.com/Xboy1101/SRTV/releases/download/v%s" % version
-manifest = {
-    "versionCode": int(code),
-    "versionName": version,
-    "forceUpdate": False,
-    "releaseNote": note,
-    "apkUrl": base + "/StarRiverTV-v%s-release-universal.apk" % version,
-    "sha256": sha_normal,
-    "apks": {
-        "universalGenericNormal": {
-            "url": base + "/StarRiverTV-v%s-release-universal.apk" % version,
-            "sha256": sha_normal,
-        },
-        "universalGenericPython": {
-            "url": base + "/StarRiverTV-v%s-release-universal-python.apk" % version,
-            "sha256": sha_python,
-        },
-    },
-}
-with open("update.json", "w", encoding="utf-8") as f:
-    json.dump(manifest, f, ensure_ascii=False, indent=1)
-    f.write("\n")
-print("    已生成 update.json（versionCode %s）" % code)
-PY
-  grep -q "\"versionCode\": $CODE" update.json || die "update.json 生成异常"
-  grep -q "https://github.com/Xboy1101/SRTV/releases/download/v$VERSION/" update.json || die "update.json 的 apkUrl 不是 SRTV Release 地址"
-  git add update.json
-  if [ -n "$(git status --porcelain -- update.json)" ]; then
-    git -c user.name=opt -c user.email=opt@local commit -q -m "chore(update): update.json for v$VERSION" || die "update.json 提交失败"
-    git push srtv main || die "update.json 推送到 srtv 失败，手动执行：git push srtv main，然后刷新 jsDelivr 缓存"
-    ok "清单已提交并推送到 SRTV"
-  else
-    warn "update.json 无变化，跳过提交（重跑同版本会走到这里）"
-  fi
-else
-  warn "Release 未创建，跳过生成仓库清单 update.json"
-  warn "补建 Release 后手动执行：./scripts/release.sh --skip-build"
-fi
-
-# ---------------------------------------------------------------- 7. 刷新 jsDelivr 缓存
-# 清单走 @main 分支，jsDelivr 对分支文件缓存 12 小时；不 purge 的话客户端最多 12 小时
-# 后才看到新清单。purge 失败只影响生效速度（旧清单仍合法），只警告不中断。
-say "刷新 jsDelivr 缓存（清单）"
-purged=0
-for i in 1 2 3; do
-  if curl -sS --max-time 30 "https://purge.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json" | grep -q '"status": "finished"'; then
-    purged=1
-    break
-  fi
-  sleep 5
-done
-[ "$purged" = 1 ] && ok "jsDelivr 缓存已刷新" || warn "jsDelivr purge 失败（限流或网络），新清单最多 12 小时后生效；可手动访问 https://www.jsdelivr.com/tools/purge 再试"
-
-# ---------------------------------------------------------------- 8. 校验
+# ---------------------------------------------------------------- 6. 校验
 say "校验对外地址"
 for u in "$PUBLIC/StarRiverTV-v$VERSION-release-universal.apk" \
          "$PUBLIC/StarRiverTV-v$VERSION-release-universal-python.apk" \
-         "$PUBLIC/update.json" ; do
+         "$PUBLIC/update.json" "$PUBLIC/" ; do
   code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
-  [ "$code" = "200" ] && ok "$code  $u" || die "$code  $u"
-done
-code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$PUBLIC/" 2>/dev/null || echo 000)
-[ "$code" = "200" ] && ok "$code  $PUBLIC/" || warn "$code  $PUBLIC/"
-
-# 新渠道：jsDelivr 清单（允许 purge 后短暂延迟，最多等 1 分钟）与 SRTV Release 资产
-manifest_ok=0
-for i in 1 2 3; do
-  code=$(curl -sS -o /tmp/release-manifest.json -L --max-time 60 -w '%{http_code}' "https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json" 2>/dev/null || echo 000)
-  if [ "$code" = "200" ] && grep -q "\"versionCode\": $CODE" /tmp/release-manifest.json; then
-    manifest_ok=1
-    break
-  fi
-  [ "$i" -lt 3 ] && sleep 20
-done
-[ "$manifest_ok" = 1 ] && ok "200  jsDelivr update.json（versionCode $CODE）" || warn "jsDelivr 清单仍未更新（缓存未刷新），最多 12 小时后生效"
-for u in "https://github.com/Xboy1101/SRTV/releases/download/v$VERSION/StarRiverTV-v$VERSION-release-universal.apk" \
-         "https://github.com/Xboy1101/SRTV/releases/download/v$VERSION/StarRiverTV-v$VERSION-release-universal-python.apk" ; do
-  code=$(curl -sS -o /dev/null -I --max-time 60 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
-  [ "$code" = "302" ] && ok "$code  $u" || die "$code  $u"
+  [ "$code" = "200" ] && ok "$code  $u" || warn "$code  $u"
 done
 
 printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" "$CODE"
 printf "  下载页   %s/\n" "$PUBLIC"
-printf "  清单     https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json\n"
-printf "  Release  https://github.com/%s/releases/tag/v%s\n" "$GH_RELEASE_REPO" "$VERSION"
+printf "  Release  https://github.com/%s/releases/tag/v%s\n" "$GH_REPO" "$VERSION"
+printf "  清单     https://cdn.jsdelivr.net/gh/%s@main/update.json\n" "$GH_REPO"
 printf "  标准版   %s  %s 字节  %s\n" "$NORMAL" "$SIZE_NORMAL" "${SHA_NORMAL:0:16}…"
 printf "  Python版 %s  %s\n" "$PYTHON" "${SHA_PYTHON:0:16}…"

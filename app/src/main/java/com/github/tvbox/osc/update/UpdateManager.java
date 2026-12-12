@@ -43,7 +43,7 @@ public final class UpdateManager {
         if (endpoint == null || endpoint.trim().isEmpty()) return;
         autoCheckStarted = true;
 
-        UpdateChecker.check(endpoint.trim(), new UpdateChecker.Callback() {
+        UpdateChecker.check(endpoint.trim(), fallbackEndpoint(activity), new UpdateChecker.Callback() {
             @Override
             public void onUpdateAvailable(UpdateInfo info) {
                 if (activity.isFinishing() || promptedThisSession) return;
@@ -69,7 +69,7 @@ public final class UpdateManager {
             return;
         }
         Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show();
-        UpdateChecker.check(endpoint == null ? null : endpoint.trim(), new UpdateChecker.Callback() {
+        UpdateChecker.check(endpoint.trim(), fallbackEndpoint(activity), new UpdateChecker.Callback() {
             @Override
             public void onUpdateAvailable(UpdateInfo info) {
                 if (activity.isFinishing()) return;
@@ -91,6 +91,16 @@ public final class UpdateManager {
                 }
             }
         });
+    }
+
+    /** 兜底渠道地址（GitHub Release 的 latest/download）；没有配置就返回 null */
+    private static String fallbackEndpoint(final Activity activity) {
+        try {
+            String url = activity.getString(R.string.update_check_url_fallback);
+            return url == null || url.trim().isEmpty() ? null : url.trim();
+        } catch (Throwable th) {
+            return null;
+        }
     }
 
     private static void promptUpdate(final Activity activity, final UpdateInfo info) {
