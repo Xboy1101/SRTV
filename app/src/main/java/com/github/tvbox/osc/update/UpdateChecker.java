@@ -86,8 +86,11 @@ public final class UpdateChecker {
         }
         IO.execute(() -> {
             UpdateInfo info = null;
-            // 所有渠道都连不上才算检查失败；任一渠道回了合法的清单、或明确 404，都算"检查成功"
-            boolean failed = true;
+            // 任一渠道明确回答过（回了合法清单，或明确 404），就不算"检查失败"；
+            // 但 404 只是"本渠道没有清单"，不能直接下"没有新版本"的结论——
+            // 主渠道 jsDelivr 在新版刚推送时可能因 CDN 缓存滞后而 404，此时必须继续试兜底渠道，
+            // 否则兜底渠道永远没机会生效。
+            boolean anyDefinitive = false;
             for (String endpoint : endpoints) {
                 for (String prefix : UpdateMirrors.candidates(endpoint)) {
                     try {
@@ -100,7 +103,7 @@ public final class UpdateChecker {
                                     parsed.selectVariant(BuildConfig.FLAVOR);
                                     if (parsed.isValid()) {
                                         info = parsed;
-                                        failed = false;
+                                        anyDefinitive = true;
                                         UpdateMirrors.remember(prefix);
                                         break;
                                     }
@@ -108,8 +111,8 @@ public final class UpdateChecker {
                                     LOG.e("Update check: invalid update.json via " + (prefix.isEmpty() ? "direct" : prefix));
                                 }
                             } else if (response.code() == 404 && prefix.isEmpty()) {
-                                // 该渠道明确 404：还没有发布过清单，不必再试它的镜像，换下一个渠道
-                                failed = false;
+                                // 该渠道明确 404：本渠道没有清单，记一笔后换下一个渠道继续试
+                                anyDefinitive = true;
                                 break;
                             }
                         }
@@ -117,11 +120,11 @@ public final class UpdateChecker {
                         LOG.e("Update check failed via " + (prefix.isEmpty() ? "direct" : prefix) + ": " + th.getMessage());
                     }
                 }
-                // 本渠道已得出结论（拿到合法清单，或明确 404）就不再试下一个渠道
-                if (info != null || !failed) break;
+                // 拿到合法清单就停；只 404 不停，继续试下一个渠道
+                if (info != null) break;
             }
             final UpdateInfo result = info;
-            final boolean checkFailed = failed;
+            final boolean checkFailed = info == null && !anyDefinitive;
             MAIN.post(() -> {
                 if (result != null && result.isValid() && result.versionCode > BuildConfig.VERSION_CODE) {
                     callback.onUpdateAvailable(result);

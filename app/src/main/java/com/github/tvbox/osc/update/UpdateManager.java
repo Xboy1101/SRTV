@@ -38,7 +38,9 @@ public final class UpdateManager {
     /** 进入首页时静默检查，只有发现新版本才提示 */
     public static void checkOnHome(final Activity activity) {
         if (activity == null || activity.isFinishing() || promptedThisSession || autoCheckStarted) return;
-        // 首次使用声明还没同意时不检查，避免更新弹窗和声明弹窗叠在一起；同意后由声明回调再触发
+        // 注意：本应用没有"首次使用声明"流程，注释里旧的"声明同意后再触发"说法已不适用；
+        // 自动检查直接在首页启动/回到首页时触发，失败时静默（onCheckFailed 里会把
+        // autoCheckStarted 复位，下次回到首页再试）。
         String endpoint = activity.getString(R.string.update_check_url);
         if (endpoint == null || endpoint.trim().isEmpty()) return;
         autoCheckStarted = true;
@@ -54,6 +56,13 @@ public final class UpdateManager {
             @Override
             public void onNoUpdate() {
                 // 静默：自动检查没有新版本或失败都不打扰用户
+            }
+
+            @Override
+            public void onCheckFailed() {
+                // 检查失败（如启动时断网）不算"已检查过"：复位标记，下次回到首页时再自动试一次。
+                // 只复位失败分支；确认无更新时不复位，避免每次回首页都重复请求。
+                autoCheckStarted = false;
             }
         });
     }
@@ -161,10 +170,14 @@ public final class UpdateManager {
                 new UpdateDownloader.Callback() {
                     @Override
                     public void onProgress(int percent, long downloadedBytes, long totalBytes) {
-                        if (!progress.isShowing()) return;
-                        if (percent >= 0) progress.setProgress(percent);
-                        progress.setMessage(activity.getString(R.string.update_downloading_progress,
-                                sizeText(downloadedBytes), sizeText(totalBytes)));
+                        try {
+                            if (!progress.isShowing()) return;
+                            if (percent >= 0) progress.setProgress(percent);
+                            progress.setMessage(activity.getString(R.string.update_downloading_progress,
+                                    sizeText(downloadedBytes), sizeText(totalBytes)));
+                        } catch (Throwable ignored) {
+                            // Activity 销毁中途的进度回调不抛错，下载线程的取消/完成路径会收尾
+                        }
                     }
 
                     @Override

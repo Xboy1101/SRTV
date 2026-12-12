@@ -69,6 +69,9 @@ public final class UpdateDownloader {
     private static volatile Handler mainHandler;
     private static volatile OkHttpClient client;
 
+    /** 安装包体积上限：正常 APK 约 40MB；超过即判定镜像异常，不再继续灌包 */
+    private static final long MAX_APK_BYTES = 256L * 1024 * 1024;
+
     private UpdateDownloader() {
     }
 
@@ -151,9 +154,15 @@ public final class UpdateDownloader {
                             continue;
                         }
                         long total = body.contentLength();
+                        if (total > MAX_APK_BYTES) {
+                            lastError = "安装包过大";
+                            LOG.e("Update download too large via " + (prefix.isEmpty() ? "github" : prefix) + ": " + total);
+                            continue;
+                        }
                         long downloaded = 0;
                         int lastPercent = -1;
                         long lastNotifyMs = 0;
+                        boolean tooBig = false;
                         MessageDigest md = MessageDigest.getInstance("SHA-256");
                         byte[] buf = new byte[16 * 1024];
                         try (InputStream in = body.byteStream();
@@ -166,6 +175,10 @@ public final class UpdateDownloader {
                                 fos.write(buf, 0, n);
                                 md.update(buf, 0, n);
                                 downloaded += n;
+                                if (downloaded > MAX_APK_BYTES) {
+                                    tooBig = true;
+                                    break;
+                                }
                                 int percent = total > 0 ? (int) Math.min(99, (downloaded * 100L) / total) : -1;
                                 long now = System.currentTimeMillis();
                                 if (percent != lastPercent || now - lastNotifyMs >= 250) {
@@ -188,6 +201,13 @@ public final class UpdateDownloader {
                             partFile.delete();
                             postMain(callback::onCancelled);
                             return;
+                        }
+                        if (tooBig) {
+                            //noinspection ResultOfMethodCallIgnored
+                            partFile.delete();
+                            lastError = "安装包过大";
+                            LOG.e("Update download exceeded size limit via " + (prefix.isEmpty() ? "github" : prefix));
+                            continue;
                         }
                         String actualSha = bytesToHex(md.digest());
                         if (!expectedSha.isEmpty() && !expectedSha.equalsIgnoreCase(actualSha)) {

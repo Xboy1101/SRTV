@@ -31,7 +31,6 @@ public class LayoutScrollChildTest {
     /** ScrollView 家族：直接子控件必须恰好 0 或 1 个 */
     private static final String[] ONE_CHILD_TAGS = {
             "ScrollView", "HorizontalScrollView", "androidx.core.widget.NestedScrollView",
-            "androidx.core.widget.NestedScrollView".replace(".", "."),
     };
 
     @Test
