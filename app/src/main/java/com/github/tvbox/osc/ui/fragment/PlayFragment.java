@@ -898,12 +898,15 @@ public class PlayFragment extends BaseLazyFragment {
                     if (finalUrl != null) {
                         String url = finalUrl;
                         videoURL = url;
+                        // headers 每次起播都复制更新：同 URL 换了 headers（签名刷新等）
+                        // 时降级重播不能再用旧 headers；复制也防调用方后续改 Map 污染
+                        currentPlayHeaders = headers == null ? null : new HashMap<>(headers);
                         if (!url.equals(currentPlayUrl)) {
                             currentPlayUrl = url;
-                            currentPlayHeaders = headers;
                             triedCompatModes.clear();
                             compatDowngraded = false;
                         }
+                        watchdogRequeues = 0;
                         recordCurrentCompatMode();
                         try {
                             // mVodPlayerCfg 可能为 null（未经 setData 就触发解析）：null 按默认播放器走常规播放
@@ -975,6 +978,8 @@ public class PlayFragment extends BaseLazyFragment {
                         // 起播看门狗：一直缓冲却不报错时（Exo 常见）按失败处理，进入换线 / 换源
                         mHandler.removeMessages(MSG_START_WATCHDOG);
                         mHandler.sendEmptyMessageDelayed(MSG_START_WATCHDOG, START_WATCHDOG_MS);
+                        // 黑屏周期检测从起播就武装，不依赖 playStarted 回调是否到达
+                        armBlackScreenCheck();
                     }
                 }
             }
@@ -1467,7 +1472,12 @@ public class PlayFragment extends BaseLazyFragment {
     private static final int MSG_STABLE_PLAY = 700;
     private static final int MSG_START_WATCHDOG = 500;
     private static final int MSG_BLACK_SCREEN_CHECK = 501;
+    /** 黑屏判定宽限：累计「正在播放且位置推进但无画面」达到此时长才降级 */
     private static final long BLACK_SCREEN_CHECK_MS = 6000L;
+    /** 黑屏周期检测间隔（确认出画前持续检测） */
+    private static final long BLACK_SCREEN_PERIOD_MS = 2000L;
+    /** 降级后写全局默认所需的最短稳定播放时长 */
+    private static final long STABLE_PERSIST_MS = 30 * 1000;
     private static final int MSG_SITE_TIMEOUT = 600;
     private final Set<String> triedCompatModes = new HashSet<>();
     private boolean compatDowngraded = false;
@@ -1481,6 +1491,16 @@ public class PlayFragment extends BaseLazyFragment {
     private volatile PlaybackCandidates.Candidate failoverCandidate = null;
     private long playRequestAt = 0;
     private boolean firstFrameRecorded = false;
+    /** 黑屏检测累计的「播放中无画面」时长与上次采样位置 */
+    private long blackCheckPlayingMs = 0;
+    private long lastBlackCheckPosition = -1;
+    private long lastBlackCheckAtMs = 0;
+    /** 起播看门狗因暂停/隐藏重排的次数（防无限重排） */
+    private int watchdogRequeues = 0;
+    /** 最近一次兼容降级的时刻/位置与稳定持久化重试次数 */
+    private long downgradeAtMs = 0;
+    private long downgradePosition = 0;
+    private int stablePersistTries = 0;
 
     private void onFirstFrame() {
         if (firstFrameRecorded || mVodInfo == null) return;
@@ -1489,17 +1509,52 @@ public class PlayFragment extends BaseLazyFragment {
         long cost = SystemClock.elapsedRealtime() - playRequestAt;
         SiteQualityStore.recordSuccess(sourceKey, cost);
         SiteQualityStore.recordSuccess(SiteQualityStore.lineKey(sourceKey, mVodInfo.playFlag), cost);
-        mHandler.removeMessages(MSG_BLACK_SCREEN_CHECK);
-        mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, BLACK_SCREEN_CHECK_MS);
+        armBlackScreenCheck();
         mHandler.removeMessages(MSG_STABLE_PLAY);
         mHandler.sendEmptyMessageDelayed(MSG_STABLE_PLAY, STABLE_PLAY_MS);
     }
 
+    /** 武装黑屏周期检测：确认出画前每 2 秒查一次，暂停/隐藏时重排不消费 */
+    private void armBlackScreenCheck() {
+        blackCheckPlayingMs = 0;
+        lastBlackCheckPosition = -1;
+        lastBlackCheckAtMs = 0;
+        mHandler.removeMessages(MSG_BLACK_SCREEN_CHECK);
+        mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, BLACK_SCREEN_PERIOD_MS);
+    }
+
+    /**
+     * 当前是否已确认出画：Exo 看真首帧渲染标记（无视频轨的纯音频视为已确认）；
+     * IJK/系统没有真首帧信号，用已知的视频尺寸作近似（配合位置推进判定）。
+     */
+    private boolean isPictureConfirmed() {
+        if (mVideoView == null) return false;
+        AbstractPlayer mp = mVideoView.getMediaPlayer();
+        if (mp instanceof EXOmPlayer) {
+            EXOmPlayer exo = (EXOmPlayer) mp;
+            return !exo.hasVideoTrack() || exo.isVideoFrameRendered();
+        }
+        int[] size = mVideoView.getVideoSize();
+        return size != null && size.length >= 2 && size[0] > 0 && size[1] > 0;
+    }
+
+    private PlaybackCompatProfile.Mode currentCompatMode() {
+        int pl = mVodPlayerCfg != null
+                ? mVodPlayerCfg.optInt("pl", PlaybackCompatProfile.PLAYER_EXO_HW)
+                : PlaybackCompatProfile.PLAYER_EXO_HW;
+        int pr = mVodPlayerCfg != null
+                ? mVodPlayerCfg.optInt("pr", PlaybackCompatProfile.RENDER_SURFACE)
+                : PlaybackCompatProfile.RENDER_SURFACE;
+        int ext = mVodPlayerCfg != null
+                ? mVodPlayerCfg.optInt("ext", PlaybackCompatProfile.EXT_MODE_DEFAULT)
+                : PlaybackCompatProfile.EXT_MODE_DEFAULT;
+        String ijk = mVodPlayerCfg != null ? mVodPlayerCfg.optString("ijk", null) : null;
+        return new PlaybackCompatProfile.Mode(pl, pr, ext, ijk);
+    }
+
     private void recordCurrentCompatMode() {
         if (mVodPlayerCfg == null) return;
-        int pl = mVodPlayerCfg.optInt("pl", PlaybackCompatProfile.PLAYER_EXO_HW);
-        int pr = mVodPlayerCfg.optInt("pr", PlaybackCompatProfile.RENDER_SURFACE);
-        triedCompatModes.add(PlaybackCompatProfile.modeKey(pl, pr));
+        triedCompatModes.add(currentCompatMode().key());
     }
 
     private boolean isDashStream(String url) {
@@ -1513,46 +1568,102 @@ public class PlayFragment extends BaseLazyFragment {
         AbstractPlayer mp = mVideoView.getMediaPlayer();
         if (mp instanceof EXOmPlayer) {
             EXOmPlayer exo = (EXOmPlayer) mp;
-            if (PlaybackCompatProfile.isCompatibilityError(exo.getLastErrorCode(), exo.getLastErrorMessage())) {
-                return tryCompatDowngrade("解码不兼容");
+            if (!PlaybackCompatProfile.isCompatibilityError(exo.getLastErrorCode(), exo.getLastErrorMessage())) {
+                return false;
             }
-            return false;
+            // 纯音频错误且画面已出：降级视频模式解决不了音频问题，还会打断正常画面
+            if (PlaybackCompatProfile.isAudioOnlyError(exo.getLastErrorCode())
+                    && exo.isVideoFrameRendered()) {
+                return false;
+            }
+            return tryCompatDowngrade("解码不兼容");
+        }
+        if (mp instanceof IjkmPlayer) {
+            IjkmPlayer ijk = (IjkmPlayer) mp;
+            // IO/超时是网络问题，交给换线/换源；其余（不支持/损坏/未知）先降级内核
+            if (ijk.getLastErrorExtra() == -1004 || ijk.getLastErrorExtra() == -110) {
+                return false;
+            }
+            return tryCompatDowngrade("IJK 播放失败");
         }
         if (mp instanceof AndroidMediaPlayer) {
+            AndroidMediaPlayer sys = (AndroidMediaPlayer) mp;
+            if (sys.getLastErrorExtra() == -1004 || sys.getLastErrorExtra() == -110) {
+                return false;
+            }
             return tryCompatDowngrade("系统播放器播放失败");
         }
         return false;
     }
 
-    /** 检测到 Exo 已进入播放态且存在视频轨、但 6 秒仍无视频首帧渲染（典型老电视有声黑屏）时自动降级 */
+    /**
+     * 黑屏周期检测（覆盖 Exo/IJK/系统）：确认出画前每 2 秒查一次。
+     * 只有「正在播放且播放位置在推进（音频在走）但画面未确认」才累计宽限，
+     * 累计满 6 秒判定有声黑屏并降级；暂停/隐藏/缓冲时重排，不消费检测。
+     */
     private void onBlackScreenCheck() {
-        if (mVideoView == null || !isResumed() || extPlay || currentPlayUrl == null) return;
-        if (!mVideoView.isPlaying()) return;
-        AbstractPlayer mp = mVideoView.getMediaPlayer();
-        if (mp instanceof EXOmPlayer) {
-            EXOmPlayer exo = (EXOmPlayer) mp;
-            if (exo.hasVideoTrack() && !exo.isVideoFrameRendered()) {
-                LOG.e("Black screen detected on Exo (hasVideoTrack=true, rendered=false), downgrading player mode");
+        if (mVideoView == null || extPlay || currentPlayUrl == null || !isAdded()) return;
+        int state = mVideoView.getCurrentPlayState();
+        if (state == xyz.doikki.videoplayer.player.VideoView.STATE_ERROR
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_IDLE
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_PLAYBACK_COMPLETED) {
+            return;
+        }
+        if (!isResumed() || isHidden()) {
+            mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, 1000);
+            return;
+        }
+        if (isPictureConfirmed()) {
+            return; // 已出画，停止周期检测
+        }
+        long now = SystemClock.elapsedRealtime();
+        long position = mVideoView.getCurrentPosition();
+        if (mVideoView.isPlaying()) {
+            if (lastBlackCheckPosition >= 0 && position > lastBlackCheckPosition
+                    && lastBlackCheckAtMs > 0) {
+                blackCheckPlayingMs += now - lastBlackCheckAtMs;
+            }
+            lastBlackCheckPosition = position;
+            lastBlackCheckAtMs = now;
+            if (blackCheckPlayingMs >= BLACK_SCREEN_CHECK_MS) {
+                LOG.e("Black screen detected (playing, position advancing, no picture), downgrading player mode");
                 mHandler.removeMessages(MSG_STABLE_PLAY);
                 firstFrameRecorded = false;
-                tryCompatDowngrade("画面黑屏");
+                if (tryCompatDowngrade("画面黑屏")) {
+                    return;
+                }
+                // 已无可降档位：停止检测，避免每 2 秒反复尝试
+                return;
             }
+        } else {
+            // 暂停/缓冲：不累计宽限，恢复后继续检测
+            lastBlackCheckPosition = position;
+            lastBlackCheckAtMs = now;
         }
+        mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, BLACK_SCREEN_PERIOD_MS);
     }
 
     private boolean tryCompatDowngrade(String reason) {
         if (mVodPlayerCfg == null || currentPlayUrl == null || extPlay || !isAdded()) return false;
-        int curPl = mVodPlayerCfg.optInt("pl", PlaybackCompatProfile.PLAYER_EXO_HW);
-        int curPr = mVodPlayerCfg.optInt("pr", PlaybackCompatProfile.RENDER_SURFACE);
-        triedCompatModes.add(PlaybackCompatProfile.modeKey(curPl, curPr));
+        PlaybackCompatProfile.Mode cur = currentCompatMode();
+        triedCompatModes.add(cur.key());
         boolean allowSystem = !isDashStream(currentPlayUrl);
-        PlaybackCompatProfile.Mode next = PlaybackCompatProfile.nextFallback(curPl, curPr, triedCompatModes, allowSystem);
+        PlaybackCompatProfile.Mode next = PlaybackCompatProfile.nextFallback(cur, triedCompatModes, allowSystem);
         if (next == null) return false;
         try {
             mVodPlayerCfg.put("pl", next.playerType);
             mVodPlayerCfg.put("pr", next.renderType);
+            mVodPlayerCfg.put("ext", next.extensionMode);
+            if (next.ijkCodec != null) {
+                mVodPlayerCfg.put("ijk", next.ijkCodec);
+            } else {
+                mVodPlayerCfg.remove("ijk");
+            }
             triedCompatModes.add(next.key());
             compatDowngraded = true;
+            downgradeAtMs = SystemClock.elapsedRealtime();
+            downgradePosition = mVideoView != null ? mVideoView.getCurrentPosition() : 0;
+            stablePersistTries = 0;
             mHandler.removeMessages(MSG_START_WATCHDOG);
             mHandler.removeMessages(MSG_BLACK_SCREEN_CHECK);
             mHandler.removeMessages(MSG_STABLE_PLAY);
@@ -1574,17 +1685,32 @@ public class PlayFragment extends BaseLazyFragment {
         }
     }
 
-    /** 降级后连续稳定播放且确认出画，则将该模式持久化为本机默认偏好 */
+    /**
+     * 降级模式写全局默认的门槛：确认出画、播放位置持续推进、稳定播放满 30 秒。
+     * 条件未满时每 10 秒复查（暂停期间不计数），最多复查 6 次；
+     * 始终不满足则放弃持久化，只保留当前会话的降级，避免特殊片源污染整机默认。
+     */
     private void onStablePlayReached() {
         if (!compatDowngraded || mVodPlayerCfg == null) return;
-        if (mVideoView != null && mVideoView.getMediaPlayer() instanceof EXOmPlayer) {
-            EXOmPlayer exo = (EXOmPlayer) mVideoView.getMediaPlayer();
-            if (exo.hasVideoTrack() && !exo.isVideoFrameRendered()) {
-                return;
+        boolean playing = mVideoView != null && mVideoView.isPlaying();
+        long now = SystemClock.elapsedRealtime();
+        long position = mVideoView != null ? mVideoView.getCurrentPosition() : 0;
+        boolean stableEnough = isPictureConfirmed()
+                && downgradeAtMs > 0 && now - downgradeAtMs >= STABLE_PERSIST_MS
+                && position > downgradePosition + 10_000;
+        if (!stableEnough) {
+            if (playing) stablePersistTries++;
+            if (stablePersistTries <= 6) {
+                mHandler.removeMessages(MSG_STABLE_PLAY);
+                mHandler.sendEmptyMessageDelayed(MSG_STABLE_PLAY, STABLE_PLAY_MS);
+            } else {
+                compatDowngraded = false;
             }
+            return;
         }
-        int pl = PlayerHelper.availablePlayerType(mVodPlayerCfg.optInt("pl", PlaybackCompatProfile.PLAYER_EXO_HW));
-        int pr = PlaybackCompatProfile.normalizeRenderType(mVodPlayerCfg.optInt("pr", PlaybackCompatProfile.RENDER_SURFACE));
+        PlaybackCompatProfile.Mode mode = currentCompatMode();
+        int pl = PlayerHelper.availablePlayerType(mode.playerType);
+        int pr = PlaybackCompatProfile.normalizeRenderType(mode.renderType);
         if (PlaybackCompatProfile.isBuiltInPlayer(pl)) {
             Hawk.put(HawkConfig.PLAY_TYPE, pl);
             Hawk.put(HawkConfig.PLAY_RENDER, pr);
@@ -1592,7 +1718,7 @@ public class PlayFragment extends BaseLazyFragment {
             if (mVodInfo != null) {
                 mVodInfo.playerCfg = mVodPlayerCfg.toString();
             }
-            showSwitchToast("已将「" + PlaybackCompatProfile.label(pl, pr) + "」设为本机默认播放模式");
+            showSwitchToast("已将「" + PlaybackCompatProfile.label(mode) + "」设为本机默认播放模式");
         }
     }
 
@@ -1611,11 +1737,22 @@ public class PlayFragment extends BaseLazyFragment {
     private void onStartWatchdog() {
         // N1：tryNextLine() 第一行直接取 mVodInfo.seriesFlags，小窗 8 秒看门狗走到换线时会撞上 NPE
         if (mVodInfo == null) return;
-        if (firstFrameRecorded || mVideoView == null || extPlay || !isResumed()) return;
+        if (firstFrameRecorded || mVideoView == null || extPlay) return;
+        if (!isResumed() || isHidden()) {
+            // 暂停/隐藏时不消费看门狗：恢复后继续盯起播（上限防无限重排）
+            if (watchdogRequeues++ < 180) {
+                mHandler.sendEmptyMessageDelayed(MSG_START_WATCHDOG, 1000);
+            }
+            return;
+        }
         int state = mVideoView.getCurrentPlayState();
         if (state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING
                 && state != xyz.doikki.videoplayer.player.VideoView.STATE_PREPARED
                 && state != xyz.doikki.videoplayer.player.VideoView.STATE_BUFFERING) {
+            // 已进播放/暂停态但还没确认首帧：转入黑屏周期检测，不直接放行
+            if (!isPictureConfirmed()) {
+                armBlackScreenCheck();
+            }
             return;
         }
         if (!isStandalone()) {
