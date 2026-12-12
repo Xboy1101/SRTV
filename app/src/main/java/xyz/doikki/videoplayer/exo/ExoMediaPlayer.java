@@ -10,6 +10,8 @@ import android.view.SurfaceHolder;
 
 import androidx.annotation.NonNull;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
@@ -20,7 +22,9 @@ import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.LoadControl;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.trackselection.MappingTrackSelector;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.ui.PlayerView;
 
@@ -67,6 +71,20 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private boolean fastStart = false;
     /** 兼容软解模式：优先使用内置 FFmpeg 扩展解码器，规避老芯片硬解花屏或黑屏 */
     private boolean preferSoftwareDecoder = false;
+    /**
+     * 扩展渲染器模式显式覆盖（兼容降级「纯硬解」档用 MODE_OFF）。
+     * -1 表示按档位决定：HW 固定 MODE_ON（硬解优先、FFmpeg 兜底），
+     * SW 固定 MODE_PREFER。不再读全局 EXO_RENDERER_MODE 设置，
+     * 否则「首选扩展渲染器」会让硬解档也把 4K 视频交给 FFmpeg 软解。
+     */
+    private int extensionModeOverride = -1;
+    /** 下一次 setDataSource 强制渐进式解析（无扩展名地址被误判 HLS 时的单次回退） */
+    private boolean forceProgressiveNext = false;
+    /** 本次 prepare 是否已尝试过兼容轨重选 / 已报过不支持轨错误，避免回调里反复触发 */
+    private boolean trackOverrideAttempted = false;
+    private boolean unsupportedTrackErrorFired = false;
+    /** PlayerView 先于 initPlayer 挂载时暂存，init 后补挂，避免静默丢弃 */
+    private PlayerView pendingPlayerView = null;
 
     /**
      * 直播专用缓冲：直播不需要攒几十秒，攒多了只会拖慢起播。
@@ -79,10 +97,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
     public void setFastStart(boolean fastStart) {
         this.fastStart = fastStart;
+        this.mLoadControl = null;   // 缓冲配置变了，下次 init 重建
     }
 
     public void setPreferSoftwareDecoder(boolean preferSoftwareDecoder) {
         this.preferSoftwareDecoder = preferSoftwareDecoder;
+    }
+
+    /** 显式指定扩展渲染器模式（Media3 EXTENSION_RENDERER_MODE_*），-1 按档位决定 */
+    public void setExtensionModeOverride(int extensionModeOverride) {
+        this.extensionModeOverride = extensionModeOverride;
     }
 
     public int getLastErrorCode() {
@@ -109,29 +133,35 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @SuppressLint("UnsafeOptInUsageError")
     @Override
     public void initPlayer() {
-        if (mRenderersFactory == null) {
-            mRenderersFactory = HawkUtils.createExoRendererActualValue(mAppContext);
+        // 实例复用时先释放旧 player，factory/selector/loadControl 每次新建，
+        // 避免上一条视频的轨道 override、禁用 renderer、旧配置残留到下一条
+        if (mMediaPlayer != null) {
+            mMediaPlayer.removeListener(this);
+            mMediaPlayer.release();
+            mMediaPlayer = null;
         }
-        // 硬解初始化失败时允许自动回退系统/FFmpeg 软解，避免老电视遇到高规格编码直接黑屏
+        mRenderersFactory = HawkUtils.createExoRendererActualValue(mAppContext);
+        // 硬解初始化失败时允许在 MediaCodec 解码器列表内回退低优先级解码器；
+        // 注意这不保证切换到 FFmpeg 渲染器，格式不支持靠轨道选择与上层降级处理
         mRenderersFactory.setEnableDecoderFallback(true);
-        int extMode = preferSoftwareDecoder
+        int extMode = extensionModeOverride >= 0
+                ? extensionModeOverride
+                : preferSoftwareDecoder
                 ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                : HawkUtils.getExoRendererModeActualValue();
+                : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
         mRenderersFactory.setExtensionRendererMode(extMode);
 
-        if (mTrackSelector == null) {
-            mTrackSelector = new DefaultTrackSelector(mAppContext);
-        }
+        mTrackSelector = new DefaultTrackSelector(mAppContext);
         if (mLoadControl == null) {
+            // 点播加时长+字节双上限：高码率 4K 在快网络上不再按默认 50 秒时长
+            // 无上限缓存压弱盒子内存；快速起播仍保留 1 秒开播阈值。
+            // 数值需用目标盒子实测后再调（见审计报告 P-09）。
             mLoadControl = liveMode
                     ? new DefaultLoadControl.Builder().setBufferDurationsMs(6000, 20000, 800, 1500).build()
-                    : fastStart
-                    ? new DefaultLoadControl.Builder().setBufferDurationsMs(
-                            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
-                            DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
-                            1000,
-                            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS).build()
-                    : new DefaultLoadControl();
+                    : new DefaultLoadControl.Builder()
+                            .setBufferDurationsMs(15_000, 30_000, fastStart ? 1000 : 2500, 5000)
+                            .setTargetBufferBytes(48 * 1024 * 1024)
+                            .build();
         }
         // 关闭 Tunneling：它与 TextureView 冲突，且大量老旧电视芯片谎报支持导致黑屏卡死
         mTrackSelector.setParameters(mTrackSelector.getParameters().buildUpon().setPreferredTextLanguage(Locale.getDefault().getISO3Language()).setTunnelingEnabled(false));
@@ -153,6 +183,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
 
         mMediaPlayer.addListener(this);
         mMediaSourceHelper.clearSocksProxy();
+        if (pendingPlayerView != null) {
+            pendingPlayerView.setPlayer(mMediaPlayer);
+        }
     }
 
     public DefaultTrackSelector getTrackSelector() {
@@ -163,14 +196,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void setDataSource(String path, Map<String, String> headers) {
         this.path = path;
         this.headers = headers;
-        mMediaSource = mMediaSourceHelper.getMediaSource(path, headers);
+        boolean forceProgressive = forceProgressiveNext;
+        forceProgressiveNext = false;
+        mMediaSource = mMediaSourceHelper.getMediaSource(path, headers, false, -1, forceProgressive);
         errorCode = -1;
-        retriedTimes = 0;
+        // 不要在这里清 retriedTimes：错误重试正是靠 setDataSource 重新起播，
+        // 清零会让非兼容错误无限重试、永远不上抛。计数只在 reset()（新起播/重播）时清。
     }
 
     @Override
     public void setDataSource(AssetFileDescriptor fd) {
-        //no support
+        // 不支持 FD 数据源：清掉旧 source 并明确报错，不能静默沿用上一条的 mMediaSource
+        mMediaSource = null;
+        errorCode = -1;
+        lastErrorMessage = "Exo 不支持 AssetFileDescriptor 数据源";
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onError(-1, lastErrorMessage);
+        }
     }
 
     @Override
@@ -205,6 +247,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
         videoFrameRendered = false;
         hasVideoTrack = false;
+        trackOverrideAttempted = false;
+        unsupportedTrackErrorFired = false;
         errorCode = 0;
         lastErrorMessage = "";
         mIsPreparing = true;
@@ -256,6 +300,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mMediaPlayer.release();
             mMediaPlayer = null;
         }
+        // 全部状态清干净，实例被复用时不把上一条的配置/轨道选择带到下一条
+        mRenderersFactory = null;
+        mTrackSelector = null;
+        mLoadControl = null;
+        mMediaSource = null;
+        mTrackSelections = null;
+        trackNameProvider = null;
+        pendingPlayerView = null;
+        path = null;
+        headers = null;
+        videoFrameRendered = false;
+        hasVideoTrack = false;
+        trackOverrideAttempted = false;
+        unsupportedTrackErrorFired = false;
+        forceProgressiveNext = false;
+        errorCode = 0;
+        lastErrorMessage = "";
         lastTotalRxBytes = 0;
         lastTimeStamp = 0;
         mIsPreparing = false;
@@ -266,14 +327,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public long getCurrentPosition() {
         if (mMediaPlayer == null)
             return 0;
-        return mMediaPlayer.getCurrentPosition();
+        long pos = mMediaPlayer.getCurrentPosition();
+        return pos == C.TIME_UNSET || pos < 0 ? 0 : pos;
     }
 
     @Override
     public long getDuration() {
         if (mMediaPlayer == null)
             return 0;
-        return mMediaPlayer.getDuration();
+        long duration = mMediaPlayer.getDuration();
+        return duration == C.TIME_UNSET || duration < 0 ? 0 : duration;
     }
 
     @Override
@@ -282,13 +345,18 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     public void setPlayerView(PlayerView view) {
-        if (mMediaPlayer != null) {
+        pendingPlayerView = view;
+        if (mMediaPlayer != null && view != null) {
             view.setPlayer(mMediaPlayer);
         }
     }
 
     @Override
     public void setSurface(Surface surface) {
+        if (surface == null) {
+            // surface 已销毁，之前的首帧结论失效，黑屏检测需重新确认出帧
+            videoFrameRendered = false;
+        }
         if (mMediaPlayer != null) {
             mMediaPlayer.setVideoSurface(surface);
         }
@@ -354,9 +422,101 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void onTracksChanged(Tracks tracks) {
         if (trackNameProvider == null)
             trackNameProvider = new ExoTrackNameProvider(mAppContext.getResources());
-        if (tracks != null && tracks.containsType(C.TRACK_TYPE_VIDEO)) {
-            hasVideoTrack = true;
+        if (tracks == null || !tracks.containsType(C.TRACK_TYPE_VIDEO)) {
+            return;
         }
+        hasVideoTrack = true;
+        // 轨道诊断 + 兼容轨处理：选中轨不受支持（或选中 DV 轨且存在兼容基础层）时
+        // 重选能播的轨；无任何受支持视频轨时明确报错触发上层降级，不有声黑下去。
+        try {
+            Tracks.Group selectedGroup = null;
+            int selectedIndex = -1;
+            Tracks.Group compatibleGroup = null;
+            int compatibleIndex = -1;
+            for (Tracks.Group group : tracks.getGroups()) {
+                if (group.getType() != C.TRACK_TYPE_VIDEO) continue;
+                for (int i = 0; i < group.length; i++) {
+                    Format f = group.getTrackFormat(i);
+                    boolean supported = group.isTrackSupported(i);
+                    boolean selected = group.isTrackSelected(i);
+                    Log.i("tag--", "video track selected=" + selected + " supported=" + supported
+                            + " mime=" + f.sampleMimeType + " codecs=" + f.codecs
+                            + " " + f.width + "x" + f.height + "@" + f.frameRate
+                            + " bitrate=" + f.bitrate
+                            + " color=" + (f.colorInfo == null ? "null"
+                            : f.colorInfo.colorSpace + "/" + f.colorInfo.colorTransfer
+                            + "/" + f.colorInfo.colorRange));
+                    if (selected) {
+                        selectedGroup = group;
+                        selectedIndex = i;
+                    }
+                    if (supported && !isDolbyVision(f) && compatibleGroup == null) {
+                        compatibleGroup = group;
+                        compatibleIndex = i;
+                    }
+                }
+            }
+            if (selectedGroup == null || selectedIndex < 0) return;
+            Format selectedFormat = selectedGroup.getTrackFormat(selectedIndex);
+            boolean selectedSupported = selectedGroup.isTrackSupported(selectedIndex);
+            boolean selectedIsDv = isDolbyVision(selectedFormat);
+            boolean needReselect = !selectedSupported
+                    || (selectedIsDv && compatibleGroup != null
+                    && compatibleGroup.getMediaTrackGroup() != selectedGroup.getMediaTrackGroup());
+            if (needReselect && compatibleGroup != null && !trackOverrideAttempted) {
+                trackOverrideAttempted = true;
+                if (applyVideoTrackOverride(compatibleGroup, compatibleIndex)) {
+                    Log.i("tag--", "reselected compatible video track: "
+                            + compatibleGroup.getTrackFormat(compatibleIndex).codecs);
+                    return;
+                }
+            }
+            if (!selectedSupported && compatibleGroup == null && !unsupportedTrackErrorFired) {
+                unsupportedTrackErrorFired = true;
+                errorCode = PlaybackException.ERROR_CODE_DECODER_FORMAT_UNSUPPORTED;
+                lastErrorMessage = "视频轨不受支持: " + selectedFormat.sampleMimeType
+                        + " " + selectedFormat.codecs + " "
+                        + selectedFormat.width + "x" + selectedFormat.height;
+                Log.e("tag--", lastErrorMessage);
+                if (mPlayerEventListener != null) {
+                    mPlayerEventListener.onError(errorCode, lastErrorMessage);
+                }
+            }
+        } catch (Throwable th) {
+            Log.e("tag--", "onTracksChanged handle failed: " + th.getMessage());
+        }
+    }
+
+    private static boolean isDolbyVision(Format format) {
+        if (format == null) return false;
+        if (MimeTypes.VIDEO_DOLBY_VISION.equals(format.sampleMimeType)) return true;
+        String codecs = format.codecs;
+        return codecs != null && (codecs.contains("dvh1") || codecs.contains("dvhe")
+                || codecs.contains("dvc1") || codecs.contains("dvav"));
+    }
+
+    /** 把视频渲染器强制切到指定兼容轨，成功返回 true */
+    @SuppressLint("UnsafeOptInUsageError")
+    private boolean applyVideoTrackOverride(Tracks.Group targetGroup, int targetIndex) {
+        if (mTrackSelector == null) return false;
+        MappingTrackSelector.MappedTrackInfo mapped = mTrackSelector.getCurrentMappedTrackInfo();
+        if (mapped == null) return false;
+        for (int rendererIndex = 0; rendererIndex < mapped.getRendererCount(); rendererIndex++) {
+            if (mapped.getRendererType(rendererIndex) != C.TRACK_TYPE_VIDEO) continue;
+            TrackGroupArray groups = mapped.getTrackGroups(rendererIndex);
+            for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {
+                if (groups.get(groupIndex) == targetGroup.getMediaTrackGroup()) {
+                    DefaultTrackSelector.Parameters.Builder builder =
+                            mTrackSelector.getParameters().buildUpon();
+                    builder.setRendererDisabled(rendererIndex, false);
+                    builder.setSelectionOverride(rendererIndex, groups,
+                            new DefaultTrackSelector.SelectionOverride(groupIndex, targetIndex));
+                    mTrackSelector.setParameters(builder);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -410,7 +570,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 // 容器/内容类型识别错误（典型：无扩展名地址被当成 HLS）时，重试改成渐进式解析
                 if (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
                         || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE) {
-                    mMediaSourceHelper.setForceProgressiveOnce(true);
+                    forceProgressiveNext = true;
                 }
                 setDataSource(path, headers);
                 prepareAsync();

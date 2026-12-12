@@ -75,6 +75,7 @@ public class HawkUtils {
 
     public static void nextIJKCodec() {
         List<IJKCode> ijkCodes = ApiConfig.get().getIjkCodes();
+        if (ijkCodes == null || ijkCodes.isEmpty()) return;
         String ijkCodec = getIJKCodec();
         int index = 0;
         for (int i = 0; i < ijkCodes.size(); i++) {
@@ -109,7 +110,9 @@ public class HawkUtils {
      * @return int
      */
     public static int getExoRenderer() {
-        return Hawk.get(HawkConfig.EXO_RENDERER, 1);
+        // 存储值损坏/来自未来版本时钳制到合法范围，避免设置页数组越界
+        int v = Hawk.get(HawkConfig.EXO_RENDERER, 1);
+        return (v == 0 || v == 1) ? v : 1;
     }
 
     public static void nextExoRenderer() {
@@ -155,7 +158,8 @@ public class HawkUtils {
      * @return int
      */
     public static int getExoRendererMode() {
-        return Hawk.get(HawkConfig.EXO_RENDERER_MODE, 0);
+        int v = Hawk.get(HawkConfig.EXO_RENDERER_MODE, 0);
+        return (v >= 0 && v <= 2) ? v : 0;
     }
 
     public static void nextExoRendererMode() {
@@ -174,13 +178,14 @@ public class HawkUtils {
     public static int getExoRendererModeActualValue() {
         int i = getExoRendererMode();
         switch (i) {
-            case 0:
-                return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
+            case 1:
+                return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER;
             case 2:
                 return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF;
-            case 1:
+            case 0:
             default:
-                return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER;
+                // 非法存储值回到核心优先，绝不能默认成 FFmpeg 优先抢视频解码
+                return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON;
         }
     }
 
@@ -197,7 +202,8 @@ public class HawkUtils {
 
     // Vod 播放器首选
     public static int getVodPlayerPreferred() {
-        return Hawk.get(HawkConfig.VOD_PLAYER_PREFERRED, 0);
+        int v = Hawk.get(HawkConfig.VOD_PLAYER_PREFERRED, 0);
+        return (v == 0 || v == 1) ? v : 0;
     }
 
     public static void nextVodPlayerPreferred() {

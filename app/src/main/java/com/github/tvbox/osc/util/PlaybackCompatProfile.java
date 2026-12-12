@@ -32,29 +32,59 @@ public final class PlaybackCompatProfile {
     /** SurfaceView 渲染（Android TV 硬解直出推荐默认） */
     public static final int RENDER_SURFACE = 1;
 
+    /**
+     * Exo 扩展渲染器模式，数值与 Media3 DefaultRenderersFactory 的
+     * EXTENSION_RENDERER_MODE_* 一致（本类保持纯逻辑、不依赖 Media3，故在此镜像常量）。
+     */
+    /** 不指定：按播放器档位决定（HW=ON 硬解优先，SW=PREFER 软解优先） */
+    public static final int EXT_MODE_DEFAULT = -1;
+    /** 纯核心渲染器（纯 MediaCodec 硬解，FFmpeg 扩展禁用） */
+    public static final int EXT_MODE_OFF = 0;
+    /** 核心优先、扩展兜底 */
+    public static final int EXT_MODE_ON = 1;
+    /** 扩展优先 */
+    public static final int EXT_MODE_PREFER = 2;
+
     public static final class Mode {
         public final int playerType;
         public final int renderType;
+        /** Exo 扩展渲染器模式，EXT_MODE_DEFAULT 表示按档位决定 */
+        public final int extensionMode;
+        /** IJK 解码档名称（如「软解码」），null 表示用当前配置 */
+        public final String ijkCodec;
 
         public Mode(int playerType, int renderType) {
+            this(playerType, renderType, EXT_MODE_DEFAULT, null);
+        }
+
+        public Mode(int playerType, int renderType, int extensionMode, String ijkCodec) {
             this.playerType = playerType;
             this.renderType = renderType;
+            this.extensionMode = extensionMode;
+            this.ijkCodec = ijkCodec;
         }
 
         public String key() {
-            return modeKey(playerType, renderType);
+            return modeKey(playerType, renderType, extensionMode, ijkCodec);
         }
 
         public String displayLabel() {
-            return label(playerType, renderType);
+            return label(this);
         }
     }
 
-    /** 自动降级阶梯顺序 */
+    /**
+     * 自动降级阶梯顺序：硬解优先 → 纯硬解（排除 FFmpeg 扩展干扰）→ 换渲染面 →
+     * IJK 软解（至少能出画面；IJK 硬解在部分盒子上灰屏且首帧/位置检测查不出来，
+     * 故不设 IJK 硬解档）→ Exo 软解 → 系统播放器。
+     * 兼容基础层重选在 ExoMediaPlayer 轨道选择里完成，不占阶梯档位。
+     */
     private static final List<Mode> FALLBACK_LADDER = Arrays.asList(
-            new Mode(PLAYER_EXO_HW, RENDER_SURFACE),
-            new Mode(PLAYER_EXO_HW, RENDER_TEXTURE),
-            new Mode(PLAYER_EXO_SW, RENDER_SURFACE),
+            new Mode(PLAYER_EXO_HW, RENDER_SURFACE, EXT_MODE_ON, null),
+            new Mode(PLAYER_EXO_HW, RENDER_SURFACE, EXT_MODE_OFF, null),
+            new Mode(PLAYER_EXO_HW, RENDER_TEXTURE, EXT_MODE_ON, null),
+            new Mode(PLAYER_IJK, RENDER_SURFACE, EXT_MODE_DEFAULT, "软解码"),
+            new Mode(PLAYER_EXO_SW, RENDER_SURFACE, EXT_MODE_PREFER, null),
             new Mode(PLAYER_SYSTEM, RENDER_SURFACE)
     );
 
@@ -62,7 +92,19 @@ public final class PlaybackCompatProfile {
     }
 
     public static String modeKey(int playerType, int renderType) {
-        return normalizePlayerType(playerType) + ":" + normalizeRenderType(renderType);
+        return modeKey(playerType, renderType, EXT_MODE_DEFAULT, null);
+    }
+
+    public static String modeKey(int playerType, int renderType, int extensionMode, String ijkCodec) {
+        int pt = normalizePlayerType(playerType);
+        int ext = extensionMode;
+        // 未显式指定扩展模式时，按档位归一化，避免同一实际模式出现两个 key
+        if (ext == EXT_MODE_DEFAULT) {
+            if (pt == PLAYER_EXO_HW) ext = EXT_MODE_ON;
+            else if (pt == PLAYER_EXO_SW) ext = EXT_MODE_PREFER;
+        }
+        String ijk = (pt == PLAYER_IJK && ijkCodec != null && !ijkCodec.isEmpty()) ? ijkCodec : "";
+        return pt + ":" + normalizeRenderType(renderType) + ":" + ext + ":" + ijk;
     }
 
     /** 将历史失效值（阿里=3）和未知值收敛为当前实际可用内核（IJK=1 与外部播放器 10/11/12 保留） */
@@ -103,14 +145,19 @@ public final class PlaybackCompatProfile {
             return false;
         }
         String lower = errorMessage.toLowerCase(Locale.ROOT);
+        // 只认明确的解码器信号；裸 "codec"/"surface" 太宽，网络/解析错误消息里
+        // 出现这两个词也会误判成兼容问题、白白降级内核
         return lower.contains("mediacodec")
                 || lower.contains("decoder")
                 || lower.contains("decoding")
-                || lower.contains("surface")
                 || lower.contains("audiotrack")
-                || lower.contains("codec")
                 || lower.contains("unrecognizedinputformatexception")
                 || lower.contains("exceeds_capabilities");
+    }
+
+    /** 是否为纯音频侧错误（AudioTrack 段）：画面已出时不应为此降级视频模式 */
+    public static boolean isAudioOnlyError(int errorCode) {
+        return errorCode >= 5001 && errorCode <= 5999;
     }
 
     /**
@@ -119,16 +166,21 @@ public final class PlaybackCompatProfile {
      * @param currentPlayer 当前播放器类型
      * @param currentRender 当前渲染类型
      * @param triedKeys     本次播放已尝试过的模式 key 集合
-     * @param allowSystem   是否允许降级到系统播放器（DASH/MPD 流应传 false）
+     * @param allowSystem   是否允许降级到系统播放器/IJK（DASH/MPD 流应传 false）
      * @return 下一个要尝试的 Mode；若所有可用档位均已试过则返回 null
      */
     public static Mode nextFallback(int currentPlayer, int currentRender, Set<String> triedKeys, boolean allowSystem) {
-        if (!isBuiltInPlayer(currentPlayer)) {
+        return nextFallback(new Mode(currentPlayer, currentRender), triedKeys, allowSystem);
+    }
+
+    public static Mode nextFallback(Mode current, Set<String> triedKeys, boolean allowSystem) {
+        if (current == null || !isBuiltInPlayer(current.playerType)) {
             return null;
         }
-        String curKey = modeKey(currentPlayer, currentRender);
+        String curKey = current.key();
         for (Mode candidate : FALLBACK_LADDER) {
-            if (!allowSystem && candidate.playerType == PLAYER_SYSTEM) {
+            if (!allowSystem && (candidate.playerType == PLAYER_SYSTEM
+                    || candidate.playerType == PLAYER_IJK)) {
                 continue;
             }
             String key = candidate.key();
@@ -144,13 +196,21 @@ public final class PlaybackCompatProfile {
     }
 
     public static String label(int playerType, int renderType) {
-        int pt = normalizePlayerType(playerType);
-        int rt = normalizeRenderType(renderType);
+        return label(new Mode(playerType, renderType));
+    }
+
+    public static String label(Mode mode) {
+        int pt = normalizePlayerType(mode.playerType);
+        int rt = normalizeRenderType(mode.renderType);
         String pName;
         if (pt == PLAYER_SYSTEM) {
             pName = "系统播放器";
+        } else if (pt == PLAYER_IJK) {
+            pName = "IJK" + (mode.ijkCodec != null && !mode.ijkCodec.isEmpty() ? mode.ijkCodec : "");
         } else if (pt == PLAYER_EXO_SW) {
             pName = "Exo软解";
+        } else if (mode.extensionMode == EXT_MODE_OFF) {
+            pName = "Exo纯硬解";
         } else {
             pName = "Exo";
         }

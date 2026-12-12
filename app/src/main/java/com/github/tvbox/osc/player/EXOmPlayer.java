@@ -28,6 +28,11 @@ public class EXOmPlayer extends ExoMediaPlayer {
     @SuppressLint("UnsafeOptInUsageError")
     public TrackInfo getTrackInfo() {
         TrackInfo data = new TrackInfo();
+        if (getTrackSelector() == null || mMediaPlayer == null) return data;
+        if (trackNameProvider == null) {
+            trackNameProvider = new xyz.doikki.videoplayer.exo.ExoTrackNameProvider(
+                    mAppContext.getResources());
+        }
         MappingTrackSelector.MappedTrackInfo trackInfo = getTrackSelector().getCurrentMappedTrackInfo();
         if (trackInfo != null) {
             getExoSelectedTrack();
@@ -68,7 +73,8 @@ public class EXOmPlayer extends ExoMediaPlayer {
     @SuppressLint("UnsafeOptInUsageError")
     private void getExoSelectedTrack() {
         audioId = "";
-        subtitleId = "";        
+        subtitleId = "";
+        if (mMediaPlayer == null) return;
         for (Tracks.Group group : mMediaPlayer.getCurrentTracks().getGroups()) {
             if (!group.isSelected()) continue;
             for (int trackIndex = 0; trackIndex < group.length; trackIndex++) {
@@ -86,6 +92,7 @@ public class EXOmPlayer extends ExoMediaPlayer {
 
     @SuppressLint("UnsafeOptInUsageError")
     public void selectExoTrack(@Nullable TrackInfoBean videoTrackBean) {
+        if (getTrackSelector() == null) return;
         MappingTrackSelector.MappedTrackInfo trackInfo = getTrackSelector().getCurrentMappedTrackInfo();
         if (trackInfo != null) {
             if (videoTrackBean == null) {
@@ -110,7 +117,9 @@ public class EXOmPlayer extends ExoMediaPlayer {
     }
 
     public void setOnTimedTextListener(Player.Listener listener) {
-        mMediaPlayer.addListener(listener);
+        if (mMediaPlayer != null && listener != null) {
+            mMediaPlayer.addListener(listener);
+        }
     }
 
 }

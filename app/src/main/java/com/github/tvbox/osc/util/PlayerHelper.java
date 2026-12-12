@@ -42,12 +42,16 @@ public class PlayerHelper {
         int renderType = Hawk.get(HawkConfig.PLAY_RENDER, PlaybackCompatProfile.RENDER_SURFACE);
         String ijkCode = Hawk.get(HawkConfig.IJK_CODEC, "软解码");
         int scale = Hawk.get(HawkConfig.PLAY_SCALE, 0);
+        int extensionMode = PlaybackCompatProfile.EXT_MODE_DEFAULT;
         if (playerCfg != null) {
             playerType = playerCfg.optInt("pl", playerType);
             renderType = playerCfg.optInt("pr", renderType);
             ijkCode = playerCfg.optString("ijk", ijkCode);
             scale = playerCfg.optInt("sc", scale);
+            // 兼容降级「纯硬解」档写入的扩展模式覆盖，-1 表示按档位决定
+            extensionMode = playerCfg.optInt("ext", PlaybackCompatProfile.EXT_MODE_DEFAULT);
         }
+        final int extMode = extensionMode;
         if (forcePlayerType >= 0) playerType = forcePlayerType;
         playerType = availablePlayerType(playerType);
         renderType = PlaybackCompatProfile.normalizeRenderType(renderType);
@@ -57,7 +61,9 @@ public class PlayerHelper {
             playerFactory = new PlayerFactory<IjkmPlayer>() {
                 @Override
                 public IjkmPlayer createPlayer(Context context) {
-                    return new IjkmPlayer(context, codec);
+                    IjkmPlayer player = new IjkmPlayer(context, codec);
+                    player.setLiveMode(liveMode);
+                    return player;
                 }
             };
         } else if (playerType == PlaybackCompatProfile.PLAYER_EXO_HW || playerType == PlaybackCompatProfile.PLAYER_EXO_SW) {
@@ -69,6 +75,7 @@ public class PlayerHelper {
                     player.setFastStart(vodFastStart || liveMode);
                     player.setLiveMode(liveMode);
                     player.setPreferSoftwareDecoder(preferSw);
+                    player.setExtensionModeOverride(extMode);
                     return player;
                 }
             };
@@ -90,39 +97,12 @@ public class PlayerHelper {
     }
 
     public static void updateCfg(VideoView videoView) {
-        int playType = availablePlayerType(Hawk.get(HawkConfig.PLAY_TYPE, PlaybackCompatProfile.PLAYER_EXO_HW));
-        int renderType = PlaybackCompatProfile.normalizeRenderType(Hawk.get(HawkConfig.PLAY_RENDER, PlaybackCompatProfile.RENDER_SURFACE));
-        PlayerFactory playerFactory;
-        if (playType == PlaybackCompatProfile.PLAYER_EXO_HW || playType == PlaybackCompatProfile.PLAYER_EXO_SW) {
-            final boolean preferSw = (playType == PlaybackCompatProfile.PLAYER_EXO_SW);
-            playerFactory = new PlayerFactory<EXOmPlayer>() {
-                @Override
-                public EXOmPlayer createPlayer(Context context) {
-                    EXOmPlayer player = new EXOmPlayer(context);
-                    player.setPreferSoftwareDecoder(preferSw);
-                    return player;
-                }
-            };
-        } else {
-            playerFactory = AndroidMediaPlayerFactory.create();
-        }
-        RenderViewFactory renderViewFactory;
-        if (playType == PlaybackCompatProfile.PLAYER_EXO_HW || playType == PlaybackCompatProfile.PLAYER_EXO_SW) {
-            renderViewFactory = PlayerViewRenderViewFactory.create(renderType);
-        } else {
-            renderViewFactory = (renderType == PlaybackCompatProfile.RENDER_SURFACE)
-                    ? SurfaceRenderViewFactory.create()
-                    : TextureRenderViewFactory.create();
-        }
-        videoView.setPlayerFactory(playerFactory);
-        videoView.setRenderViewFactory(renderViewFactory);
+        // 与完整版同一条路径：IJK、scale 等都处理，不再把 IJK 落到系统播放器
+        updateCfg(videoView, null, -1, false, false);
     }
 
-    /** Exo，IJK 与阿里云的 native 库未打包时的统一回退目标 */
-    private static final int PLAYER_TYPE_EXO = 2;
-
     /**
-     * IJK(1) 与阿里云(3) 的 native 库未打进 APK，直接使用会 UnsatisfiedLinkError。
+     * 收敛历史失效的播放器类型（阿里云=3 等未知值回到 Exo 硬解，IJK=1 已恢复打包保留）。
      *
      * <p>兜底放在这里而不是只改设置项：每条视频记录里保存的 playerCfg 也能指定
      * 播放器（{@code playerCfg.getInt("pl")}），老记录会把已移除的类型带回来，
@@ -194,6 +174,7 @@ public class PlayerHelper {
     }
 
     public static String getRootCauseMessage(Throwable th) {
+        if (th == null) return "";
         for (int i=0; i<10; i++) {
             if (th.getCause() == null) return th.getLocalizedMessage();
             else th = th.getCause();
