@@ -5,19 +5,19 @@
 #   ./scripts/release.sh "本次更新说明"
 #   ./scripts/release.sh "本次更新说明" --skip-build   # 复用已有 APK，只做发布动作
 #
-# 依次完成（SRTV 版：发版目标是 Xboy1101/SRTV；上游 starriver-tv 只通过
-#   git merge 同步代码，不从这里发版）：
+# 依次完成（发版目标是上游 Xboy1101/starriver-tv；SRTV 仓库只作代码
+#   审核与修复，发版一律走上游）：
 #   1. 构建 normal + python 两个变体（正式签名）
 #   2. 归档到 release/ 和 im/deliverables/
 #   3. 上传到自建服务器 http://8.137.59.94/apk/
-#   4. 重建 update.json（应用内更新用；apkUrl 指向 SRTV Release 资产）
+#   4. 重建 update.json（应用内更新用；apkUrl 指向上游 Release 资产）
 #   5. 更新下载页 index.html（版本/大小/SHA-256/更新记录）
-#   6. git 提交并推送到 srtv（SRTV 的 main）
-#   7. 建 SRTV GitHub Release 并上传两个 APK + update.json（清单资产）
+#   6. git 提交并推送到 origin（上游 starriver-tv 的 main）
+#   7. 建上游 GitHub Release 并上传两个 APK + update.json（清单资产）
 #   8. 校验所有对外地址
 #
 # 依赖：gradle/jdk/sdk 走 .buildenv；GitHub token 从 ~/.git-credentials 或
-#       GITHUB_TOKEN 环境变量读取（不写进仓库），且须有 Xboy1101/SRTV 的 Release 写权限
+#       GITHUB_TOKEN 环境变量读取（不写进仓库），且须有 Xboy1101/starriver-tv 的 Release 写权限
 #       （公开仓库用 public_repo 权限即可）。
 # 签名凭据不写进脚本：环境变量优先，否则读 keystore/signing.env（gitignore），
 #       详见 docs/SIGNING.md。keystore 密码已轮换，旧密码作废。
@@ -34,7 +34,7 @@ SSH_PORT=52659
 SSH_KEY="/vol2/@apphome/fn-deepseek-harness/im/interfaces/keys/dsh.pem"
 APK_DIR="/www/wwwroot/8.137.59.94/apk"
 PUBLIC="http://8.137.59.94/apk"
-GH_REPO="Xboy1101/SRTV"
+GH_REPO="Xboy1101/starriver-tv"
 DELIVER="/vol2/@apphome/fn-deepseek-harness/im/deliverables"
 
 BUILD_ENV=(
@@ -205,16 +205,16 @@ $NOTE"
 else
   warn "没有需要提交的改动"
 fi
-# 推送到 srtv：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
+# 推送到 origin（上游）：先默认协议，失败退回 HTTP/1.1 再试（GitHub 偶发 "Error in the HTTP2 framing layer"）
 push_ok=0
 push_log=$(mktemp)
 for attempt in 1 2 3; do
-  if git push srtv main >"$push_log" 2>&1; then push_ok=1; break; fi
-  if git -c http.version=HTTP/1.1 push srtv main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
+  if git -c http.version=HTTP/1.1 push origin main >"$push_log" 2>&1; then push_ok=1; break; fi
   [ "$attempt" -lt 3 ] && sleep 5
 done
 if [ "$push_ok" = 1 ]; then
-  ok "已推送 srtv main"
+  ok "已推送 origin main"
   PUSHED=1
   # jsDelivr 对 @main 有缓存（可达数小时）：推完立刻请求刷新，否则应用查到的还是旧清单。
   # purge 接口返回 JSON 带 "status": "finished" 才算成功；失败只影响生效速度，只警告不中断。
@@ -231,7 +231,7 @@ else
   PUSHED=0
   warn "推送失败，最后一次错误："
   tail -5 "$push_log" | sed 's/^/    /'
-  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push srtv main 即可；凭据失效才需要换 token"
+  warn "网络类错误（HTTP2 framing / connection reset）直接重跑 git push origin main 即可；凭据失效才需要换 token"
 fi
 rm -f "$push_log"
 
@@ -344,8 +344,8 @@ done
 code=$(curl -sS -o /dev/null -L --max-time 120 -w '%{http_code}' "$PUBLIC/" 2>/dev/null || echo 000)
 [ "$code" = "200" ] && ok "$code  $PUBLIC/" || warn "$code  $PUBLIC/"
 
-# SRTV 渠道：代码推成功才校验 jsDelivr 清单（允许 purge 后短暂延迟，最多等 1 分钟）；
-# Release 建成功才校验 SRTV Release 资产（GitHub 下载地址应 302 跳转到对象存储）
+# 上游渠道：代码推成功才校验 jsDelivr 清单（允许 purge 后短暂延迟，最多等 1 分钟）；
+# Release 建成功才校验上游 Release 资产（GitHub 下载地址应 302 跳转到对象存储）
 if [ "${PUSHED:-0}" = 1 ]; then
   manifest_ok=0
   for i in 1 2 3; do

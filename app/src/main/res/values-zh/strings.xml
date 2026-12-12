@@ -6,10 +6,10 @@
     <string name="commercial_config_url"></string>
     <string name="commercial_config_pin_primary" translatable="false"></string>
     <string name="commercial_config_pin_backup" translatable="false"></string>
-    <!-- 主渠道：jsDelivr 分发本仓库（SRTV）根目录的 update.json（HTTPS，国内可达） -->
-    <string name="update_check_url" translatable="false">https://cdn.jsdelivr.net/gh/Xboy1101/SRTV@main/update.json</string>
+    <!-- 主渠道：jsDelivr 分发本仓库根目录的 update.json（HTTPS，国内可达）。发版一律走上游 starriver-tv，SRTV 只作代码审核与修复 -->
+    <string name="update_check_url" translatable="false">https://cdn.jsdelivr.net/gh/Xboy1101/starriver-tv@main/update.json</string>
     <!-- 兜底渠道：GitHub Release 的 latest/download（HTTPS，UpdateMirrors 会自动套加速镜像）。
-         SRTV 暂无 Release，兜底先用上游 starriver-tv 的清单（与主渠道同一版本）；SRTV 有 Release 后改回 SRTV -->
+         兜底与主渠道同为上游 starriver-tv 的清单（同一版本） -->
     <string name="update_check_url_fallback" translatable="false">https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json</string>
     <string name="commercial_config_public_key"></string>
     <string name="about_content">TVBox 改版的 Android TV 播放器，AGPL-3.0，Summer TV 衍生。</string>

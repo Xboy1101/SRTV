@@ -17,7 +17,7 @@ import okhttp3.Response;
 import okhttp3.ResponseBody;
 
 /**
- * 应用内更新检查：读取 SRTV 仓库根目录的 update.json（经 jsDelivr 分发，全程 HTTPS），判断是否有新版本。
+ * 应用内更新检查：读取仓库根目录的 update.json（经 jsDelivr 分发，全程 HTTPS），判断是否有新版本。
  *
  * <p>只做检查，不下载、不安装 APK（v1.0.20 起由用户用浏览器下载后自行安装）。
  * 使用独立的 OkHttpClient 走系统信任链，不复用信任所有证书的全局 OkGo 客户端。
