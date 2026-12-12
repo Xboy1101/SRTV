@@ -131,6 +131,11 @@
         android:paddingRight="@dimen/vs_30"
         android:paddingBottom="@dimen/vs_25"
         android:scrollbars="vertical">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
 
         <!-- 正文：一句简介 + 四组「小标题 / 正文」分段，替代原来一整块长文本 -->
         <TextView
@@ -214,5 +219,7 @@
             android:text="@string/about_p_source"
             android:textAppearance="@style/TextAppearance.Summer.Body"
             android:textColor="@color/st_text_primary" />
+            </LinearLayout>
+
     </ScrollView>
 </LinearLayout>

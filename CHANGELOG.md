@@ -1,6 +1,21 @@
 # 变更记录
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
+## v2.3.14（修：点 logo 进关于页闪退）
+
+- **根因**：v2.3.13 改关于页排版时，把 9 个 TextView 直接放进了 `ScrollView`。
+  `ScrollView` 重写了 `addView`，多于一个直接子控件就抛
+  `IllegalStateException: ScrollView can host only one direct child`，而 AAPT 不校验这一点、
+  编译期完全看不出问题——所以运行时在 `setContentView` 就崩，表现为点 logo 直接闪退。
+  （v2.3.12 只有一个控件，所以没暴露。）
+- **修法**：给 9 个正文控件加一层竖向 `LinearLayout` 包起来，`ScrollView` 只剩一个直接子控件。
+  段落排版与文案不变。
+- **加防回归测试**：`LayoutScrollChildTest` 静态检查所有 `layout*` 下的
+  `ScrollView` / `HorizontalScrollView` / `NestedScrollView` 直接子控件数，多于一个就让构建失败。
+  这类错误编译器不查、只在真机崩，只能靠测试兜住。
+
+验证：单元测试（含新测试）+ release 构建通过。真机确认：点 logo 进关于页正常显示、可滚动。
+
 ## v2.3.13（关于页再压缩 + 真分段排版）
 
 - 正文再砍一半：中文 500 → 299 字（含小标题），英文 1317 → 671 字。
