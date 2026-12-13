@@ -217,11 +217,12 @@ ok "仓库根 update.json 已生成（versionCode $CODE）"
 
 # ---------------------------------------------------------------- 3. 下载页
 say "更新下载页"
-python3 - "$VERSION" "$SIZE_NORMAL" "$SHA_NORMAL" "$NOTE" "$CODE" <<'PY'
+python3 - "$VERSION" "$SIZE_NORMAL" "$SHA_NORMAL" "$NOTE" "$CODE" "$APK_INDEX_HTML" <<'PY'
 import html, re, sys
 version, size, sha, note, code = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+page = sys.argv[6]
 safe_note = html.escape(note, quote=True)
-p = "/vol2/@apphome/fn-deepseek-harness/im/interfaces/apk_index.html"
+p = page
 s = open(p, encoding="utf-8").read()
 prev = re.search(r"StarRiverTV-v(\d+\.\d+\.\d+)-release-universal\.apk", s)
 if prev and prev.group(1) != version:
@@ -388,6 +389,35 @@ else
   warn "跳过 GitHub Release（无 token）"
 fi
 
+# ---------------------------------------------------------------- 5.5 镜像到 Gitee
+# GitHub 是权威源（下载站与 jsDelivr 清单都指向它），Gitee 只是代码镜像。
+# 镜像失败只告警，不阻断发版；SYNC_GITEE=0 可关闭。
+GITEE_OK=0
+GITEE_REMOTE="${GITEE_REMOTE:-gitee}"
+if [ "${SYNC_GITEE:-1}" = 1 ] && git remote get-url "$GITEE_REMOTE" >/dev/null 2>&1; then
+  say "镜像代码到 Gitee"
+  # Release 的 tag 是 GitHub API 在远端建的，先取回本地才能一起镜像
+  git fetch -q origin --tags 2>/dev/null || true
+  gitee_log=$(mktemp)
+  for attempt in 1 2 3; do
+    if git push "$GITEE_REMOTE" main --tags >"$gitee_log" 2>&1; then GITEE_OK=1; break; fi
+    if git -c http.version=HTTP/1.1 push "$GITEE_REMOTE" main --tags >"$gitee_log" 2>&1; then GITEE_OK=1; break; fi
+    [ "$attempt" -lt 3 ] && sleep 5
+  done
+  if [ "$GITEE_OK" = 1 ]; then
+    ok "已镜像 Gitee（main + tags）"
+  else
+    warn "Gitee 镜像失败（不影响本次发版，GitHub 已推送）："
+    tail -4 "$gitee_log" | sed 's/^/    /'
+    warn "修好后补推：./scripts/mirror-gitee.sh"
+  fi
+  rm -f "$gitee_log"
+elif [ "${SYNC_GITEE:-1}" != 1 ]; then
+  warn "SYNC_GITEE=0，本次跳过 Gitee 镜像"
+else
+  warn "未配置远程 $GITEE_REMOTE，跳过 Gitee 镜像（见 scripts/mirror-gitee.sh）"
+fi
+
 # ---------------------------------------------------------------- 6. 校验
 say "校验对外地址"
 # 自建服务器刚上传的三个文件：非 200 即失败（上传成功后 404 说明服务端有问题）
@@ -430,5 +460,6 @@ printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" 
 printf "  下载页   %s/\n" "$PUBLIC"
 printf "  Release  https://github.com/%s/releases/tag/v%s\n" "$GH_REPO" "$VERSION"
 printf "  清单     https://cdn.jsdelivr.net/gh/%s@main/update.json\n" "$GH_REPO"
+[ "${GITEE_OK:-0}" = 1 ] && printf "  Gitee    %s\n" "$(git remote get-url "$GITEE_REMOTE" 2>/dev/null || echo '(未配置)')"
 printf "  标准版   %s  %s 字节  %s\n" "$NORMAL" "$SIZE_NORMAL" "${SHA_NORMAL:0:16}…"
 printf "  Python版 %s  %s\n" "$PYTHON" "${SHA_PYTHON:0:16}…"
