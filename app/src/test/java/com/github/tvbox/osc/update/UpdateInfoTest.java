@@ -51,6 +51,14 @@ public class UpdateInfoTest {
     }
 
     @Test
+    public void rejectsSha256ContainingNonHexCharacters() {
+        UpdateInfo info = new Gson().fromJson(JSON, UpdateInfo.class);
+        info.selectVariant("universalGenericNormal");
+        info.sha256 = "g" + SHA_A.substring(1);
+        assertFalse(info.isValid());
+    }
+
+    @Test
     public void legacyFlatFormatStillWorks() {
         String legacy = "{\"versionCode\":19,\"apkUrl\":\"https://e.com/a.apk\",\"sha256\":\"" + SHA_A + "\"}";
         UpdateInfo info = new Gson().fromJson(legacy, UpdateInfo.class);

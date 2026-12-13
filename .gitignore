@@ -112,3 +112,7 @@ output-metadata.json
 
 # 发布签名（绝不入库）
 /keystore/
+
+# Python bytecode / local caches
+__pycache__/
+*.py[cod]

@@ -11,8 +11,7 @@ import java.util.Map;
  * （如 arm64GenericNormal）为键给出各自的下载地址和 SHA-256；顶层 apkUrl / sha256
  * 仅作兼容旧格式的兜底。
  *
- * <p>字段必须带 {@link SerializedName}：release 构建开启了 minify，
- * 裸字段名会被 R8 改写成 a/b/c，导致反序列化全部落空。
+ * <p>字段显式带 {@link SerializedName}，保证 JSON 字段名稳定，不依赖 Java 字段名或混淆配置。
  */
 public class UpdateInfo {
 
@@ -59,6 +58,17 @@ public class UpdateInfo {
     public boolean isValid() {
         return versionCode > 0
                 && apkUrl != null && (apkUrl.startsWith("https://") || apkUrl.startsWith("http://"))
-                && sha256 != null && sha256.length() == 64;
+                && isSha256Hex(sha256);
+    }
+
+    private static boolean isSha256Hex(String value) {
+        if (value == null || value.length() != 64) return false;
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                return false;
+            }
+        }
+        return true;
     }
 }

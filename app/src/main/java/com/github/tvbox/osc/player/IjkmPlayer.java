@@ -3,6 +3,7 @@ package com.github.tvbox.osc.player;
 import android.content.Context;
 import android.content.res.AssetFileDescriptor;
 import android.text.TextUtils;
+import android.util.Log;
 
 import com.github.tvbox.osc.api.ApiConfig;
 import com.github.tvbox.osc.bean.IJKCode;
@@ -46,19 +47,20 @@ public class IjkmPlayer extends IjkPlayer {
     public void setOptions() {
         if (mMediaPlayer == null) return;
         IJKCode codecTmp = this.codec == null ? ApiConfig.get().getCurrentIJKCode() : this.codec;
-        LinkedHashMap<String, String> options = codecTmp.getOption();
-        if (options != null) {
-            for (String key : options.keySet()) {
-                String value = options.get(key);
-                String[] opt = key.split("\\|");
-                int category = Integer.parseInt(opt[0].trim());
-                String name = opt[1].trim();
+        LinkedHashMap<String, String> options = codecTmp == null ? null : codecTmp.getOption();
+        // 配置缺失时使用下面的内置默认值；坏配置项单独跳过，不能让整个播放器初始化失败。
+        for (IJKOptionParser.Option option : IJKOptionParser.parse(options)) {
+            try {
+                long numericValue = Long.parseLong(option.value);
+                mMediaPlayer.setOption(option.category, option.name, numericValue);
+            } catch (NumberFormatException notNumeric) {
                 try {
-                    long valLong = Long.parseLong(value);
-                    mMediaPlayer.setOption(category, name, valLong);
-                } catch (Exception e) {
-                    mMediaPlayer.setOption(category, name, value);
+                    mMediaPlayer.setOption(option.category, option.name, option.value);
+                } catch (RuntimeException invalidOption) {
+                    Log.w("IjkmPlayer", "Skip invalid IJK option " + option.name, invalidOption);
                 }
+            } catch (RuntimeException invalidOption) {
+                Log.w("IjkmPlayer", "Skip invalid IJK option " + option.name, invalidOption);
             }
         }
         //开启内置字幕
@@ -84,12 +86,7 @@ public class IjkmPlayer extends IjkPlayer {
     }
 
     private static boolean hasOption(LinkedHashMap<String, String> options, String name) {
-        if (options == null) return false;
-        for (String key : options.keySet()) {
-            String[] opt = key.split("\\|");
-            if (opt.length >= 2 && name.equals(opt[1].trim())) return true;
-        }
-        return false;
+        return IJKOptionParser.hasOption(options, name);
     }
 
     @Override
