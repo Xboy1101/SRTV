@@ -9,7 +9,7 @@
 #   审核与修复，发版一律走上游）：
 #   1. 构建 normal + python 两个变体（正式签名）
 #   2. 归档到 release/ 和 im/deliverables/
-#   3. 上传到自建服务器 http://8.137.59.94/apk/
+#   3. 上传到自建服务器（地址见 deploy.env，不在仓库里）
 #   4. 重建 update.json（应用内更新用；apkUrl 指向上游 Release 资产）
 #   5. 更新下载页 index.html（版本/大小/SHA-256/更新记录）
 #   6. git 提交并推送到 origin（上游 starriver-tv 的 main）
@@ -21,24 +21,58 @@
 #       （公开仓库用 public_repo 权限即可）。
 # 签名凭据不写进脚本：环境变量优先，否则读 keystore/signing.env（gitignore），
 #       详见 docs/SIGNING.md。keystore 密码已轮换，旧密码作废。
+# 部署配置（服务器地址/端口/账号/私钥路径/本机工具链路径）同样不写进脚本：
+#       环境变量优先，否则读 deploy.env（gitignore，模板见 deploy.env.example）。
 # =============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-SERVER="root@8.137.59.94"
-SSH_PORT=52659
-SSH_KEY="/vol2/@apphome/fn-deepseek-harness/im/interfaces/keys/dsh.pem"
-APK_DIR="/www/wwwroot/8.137.59.94/apk"
-PUBLIC="http://8.137.59.94/apk"
-GH_REPO="Xboy1101/starriver-tv"
-DELIVER="/vol2/@apphome/fn-deepseek-harness/im/deliverables"
+
+# 部署配置（服务器地址/端口/账号/私钥路径/本机工具链路径）不写死在本脚本里：
+# 仓库是公开的，写死等于公开自己的发版基础设施。优先级：环境变量 > deploy.env
+DEPLOY_ENV="${DEPLOY_ENV:-$REPO/deploy.env}"
+if [ -f "$DEPLOY_ENV" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$DEPLOY_ENV"
+  set +a
+fi
+
+require_cfg() {  # require_cfg 变量名 说明
+  local name="$1" desc="$2"
+  if [ -z "${!name:-}" ]; then
+    printf '\n缺少部署配置 %s（%s）。\n请在 %s 里配置（模板见 deploy.env.example，该文件不进仓库），\n或直接用同名环境变量传入。\n' \
+      "$name" "$desc" "$DEPLOY_ENV" >&2
+    exit 1
+  fi
+}
+
+require_cfg DEPLOY_HOST        '发布服务器地址'
+require_cfg DEPLOY_KEY         'SSH 私钥路径'
+require_cfg DEPLOY_APK_DIR     '服务器上的 APK 目录'
+require_cfg PUBLIC_BASE        '对外下载页根地址'
+require_cfg DELIVER_DIR        'APK 归档目录'
+require_cfg APK_INDEX_HTML     '下载页源文件'
+require_cfg BUILD_JAVA_HOME    'JDK 路径'
+require_cfg BUILD_ANDROID_HOME 'Android SDK 路径'
+require_cfg BUILD_GRADLE_USER_HOME 'Gradle 用户目录'
+require_cfg GRADLE_BIN         'gradle 可执行文件'
+
+SERVER="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+SSH_PORT="${DEPLOY_PORT:-22}"
+SSH_KEY="$DEPLOY_KEY"
+APK_DIR="$DEPLOY_APK_DIR"
+PUBLIC="$PUBLIC_BASE"
+UPDATE_SCRIPT="${DEPLOY_UPDATE_SCRIPT:-/root/apk-update-json.py}"
+GH_REPO="${GH_REPO:-Xboy1101/starriver-tv}"
+DELIVER="$DELIVER_DIR"
 
 BUILD_ENV=(
-  "JAVA_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/jdk"
-  "ANDROID_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/sdk"
-  "GRADLE_USER_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/ghome"
+  "JAVA_HOME=$BUILD_JAVA_HOME"
+  "ANDROID_HOME=$BUILD_ANDROID_HOME"
+  "GRADLE_USER_HOME=$BUILD_GRADLE_USER_HOME"
 )
-GRADLE=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/gradle/bin/gradle
+GRADLE="$GRADLE_BIN"
 
 say()  { printf "\n\033[1;34m==> %s\033[0m\n" "$*"; }
 ok()   { printf "    \033[32m✓\033[0m %s\n" "$*"; }
@@ -139,14 +173,14 @@ ok "两个 APK 已上传"
 say "重建 update.json（应用内更新清单）"
 # Base64 后再进入远端 shell，发布说明中的单引号/换行/命令符不会变成 shell 代码。
 NOTE_B64=$(printf '%s' "$NOTE" | base64 | tr -d '\r\n')
-"${SSH_CMD[@]}" "python3 /root/apk-update-json.py \"\$(printf '%s' '$NOTE_B64' | base64 -d)\" --code $CODE" > /tmp/release-update.json
+"${SSH_CMD[@]}" "python3 $UPDATE_SCRIPT \"\$(printf '%s' '$NOTE_B64' | base64 -d)\" --code $CODE" > /tmp/release-update.json
 grep -q "\"versionCode\": $CODE" /tmp/release-update.json || die "update.json 生成异常"
 ok "update.json 已更新（versionCode $CODE）"
 
 # 仓库根目录的 update.json：APK 指向 GitHub Release 资产（HTTPS）。
 # 主渠道 jsDelivr 读它（cdn.jsdelivr.net/gh/<repo>@main/update.json），
 # 兜底渠道读 Release 的 latest/download/update.json（同一个文件，作为资产上传）。
-# 自建服务器那份仍是 http://8.137.59.94（内网/离线可用），应用只查两条 HTTPS 渠道。
+# 自建服务器那份仍在（内网/离线可用），应用只查两条 HTTPS 渠道。
 say "生成仓库根 update.json（HTTPS 渠道用）"
 python3 - "$NORMAL" "$PYTHON" "$CODE" "$VERSION" "$NOTE" "$GH_REPO" > update.json <<'PYJSON'
 import hashlib, json, os, sys
@@ -211,7 +245,7 @@ if prev and prev.group(1) != version:
 else:
     print("    下载页已是 v%s，跳过" % version)
 PY
-scp "${SSH_OPTS[@]}" /vol2/@apphome/fn-deepseek-harness/im/interfaces/apk_index.html "$SERVER:$APK_DIR/index.html" >/dev/null
+scp "${SSH_OPTS[@]}" "$APK_INDEX_HTML" "$SERVER:$APK_DIR/index.html" >/dev/null
 "${SSH_CMD[@]}" "chown www:www $APK_DIR/index.html && chmod a+r $APK_DIR/index.html" >/dev/null
 ok "下载页已更新"
 
