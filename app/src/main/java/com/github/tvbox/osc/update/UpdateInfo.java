@@ -53,6 +53,9 @@ public class UpdateInfo {
      * 没有对应资产时直接判无效、不提示更新。都没有时保留顶层字段（旧格式兜底）。
      */
     public void selectVariant(String flavor) {
+        // 顶层兜底字段也先去空白：清单手写/脚本生成时带空格不该让 isValid 误判无效
+        if (apkUrl != null) apkUrl = apkUrl.trim();
+        if (sha256 != null) sha256 = sha256.trim();
         if (apks == null || flavor == null) return;
         Asset asset = apks.get(flavor);
         if (asset == null && !flavor.contains("Hisense")) {

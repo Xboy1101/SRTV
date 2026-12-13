@@ -39,6 +39,9 @@ public final class UpdateChecker {
 
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final Gson GSON = new Gson();
+    /** 清单只有几百字节；超过此大小必是异常源，截断放弃，不往内存里灌 */
+    private static final int MAX_MANIFEST_BYTES = 1024 * 1024;
     private static volatile OkHttpClient client;
 
     private UpdateChecker() {
@@ -53,7 +56,8 @@ public final class UpdateChecker {
                 if (client == null) {
                     client = new OkHttpClient.Builder()
                             .connectTimeout(6, TimeUnit.SECONDS)
-                            .readTimeout(60, TimeUnit.SECONDS)
+                            // 清单几百字节：读超时不用给 60 秒，爬行源早点失败切下一个渠道
+                            .readTimeout(20, TimeUnit.SECONDS)
                             .followSslRedirects(false)
                             .build();
                 }
@@ -115,7 +119,9 @@ public final class UpdateChecker {
                         try (Response response = client().newCall(request).execute()) {
                             ResponseBody body = response.body();
                             if (response.isSuccessful() && body != null) {
-                                UpdateInfo parsed = new Gson().fromJson(body.string(), UpdateInfo.class);
+                                String manifest = readManifest(body);
+                                UpdateInfo parsed = manifest == null ? null
+                                        : GSON.fromJson(manifest, UpdateInfo.class);
                                 if (parsed != null && parsed.versionCode > 0) {
                                     parsed.selectVariant(BuildConfig.FLAVOR);
                                     if (parsed.isValid()) {
@@ -153,5 +159,21 @@ public final class UpdateChecker {
                 }
             });
         });
+    }
+
+    /** 限量读清单正文：超过上限返回 null（异常源），不把无界响应读进内存 */
+    private static String readManifest(ResponseBody body) throws java.io.IOException {
+        try (java.io.InputStream in = body.byteStream()) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(1024);
+            byte[] buf = new byte[8192];
+            int total = 0;
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > MAX_MANIFEST_BYTES) return null;
+                out.write(buf, 0, n);
+            }
+            return out.toString("UTF-8");
+        }
     }
 }

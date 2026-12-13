@@ -91,4 +91,15 @@ public class UpdateInfoTest {
         assertTrue(info.isValid());
         assertEquals("https://e.com/a.apk", info.apkUrl);
     }
+
+    @Test
+    public void topLevelFieldsAreTrimmed() {
+        // 顶层兜底字段带空白时不该被 isValid 误判无效
+        String legacy = "{\"versionCode\":19,\"apkUrl\":\" https://e.com/a.apk \",\"sha256\":\" " + SHA_A + " \"}";
+        UpdateInfo info = new Gson().fromJson(legacy, UpdateInfo.class);
+        info.selectVariant("arm64GenericNormal");
+        assertTrue(info.isValid());
+        assertEquals("https://e.com/a.apk", info.apkUrl);
+        assertEquals(SHA_A, info.sha256);
+    }
 }

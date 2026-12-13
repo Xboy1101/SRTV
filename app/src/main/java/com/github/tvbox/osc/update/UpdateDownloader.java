@@ -131,6 +131,17 @@ public final class UpdateDownloader {
         IO.execute(() -> {
             File target = getTargetApkFile(appCtx, info.versionCode);
             String expectedSha = info.sha256 == null ? "" : info.sha256.trim().toLowerCase(Locale.ROOT);
+            if (expectedSha.length() != 64) {
+                // 清单校验（isValid）本应挡住；真走到这里说明清单异常，
+                // 宁可失败也不能跳过校验把未验的包交给安装器
+                LOG.e("Update download aborted: invalid sha256 in manifest");
+                postMain(() -> {
+                    if (!handle.isCancelled()) {
+                        callback.onFailed("更新信息无效");
+                    }
+                });
+                return;
+            }
             // 1. 复用已校验完整的本地缓存
             if (target.isFile() && target.length() > 0 && verifySha256(target, expectedSha)) {
                 postMain(() -> {
@@ -140,6 +151,11 @@ public final class UpdateDownloader {
                     }
                 });
                 return;
+            }
+            if (target.exists()) {
+                // 同版本缓存校验不过（损坏或清单已换包）：删掉腾空间，不留死文件
+                //noinspection ResultOfMethodCallIgnored
+                target.delete();
             }
             cleanupOldApks(target.getParentFile(), target.getName());
             File partFile = new File(target.getParentFile(), target.getName() + ".part");
@@ -294,7 +310,7 @@ public final class UpdateDownloader {
             int slowWindows = 0;
             int lastPercent = -1;
             long lastNotifyMs = 0;
-            byte[] buf = new byte[16 * 1024];
+            byte[] buf = new byte[64 * 1024];
             try (InputStream in = body.byteStream();
                  FileOutputStream fos = new FileOutputStream(partFile, partial && offset > 0)) {
                 int n;
@@ -365,7 +381,7 @@ public final class UpdateDownloader {
                 LOG.e("Update download incomplete via " + label + ": " + downloaded + "/" + total);
                 return AttemptResult.failed("下载不完整");
             }
-            if (!expectedSha.isEmpty() && !verifySha256(partFile, expectedSha)) {
+            if (!verifySha256(partFile, expectedSha)) {
                 LOG.e("Update sha256 mismatch via " + label);
                 return AttemptResult.shaMismatch();
             }
@@ -460,7 +476,7 @@ public final class UpdateDownloader {
         }
         try (InputStream in = new FileInputStream(file)) {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[16 * 1024];
+            byte[] buf = new byte[64 * 1024];
             int n;
             while ((n = in.read(buf)) != -1) {
                 md.update(buf, 0, n);
@@ -471,12 +487,19 @@ public final class UpdateDownloader {
         }
     }
 
+    /**
+     * 清理旧版本残留，但保留当前版本的 .part：进程被杀/重启后重新下载时
+     * 还能断点续传，不必从零下几十 MB。.part 内容对不对由最终 SHA-256 校验兜底，
+     * 拼坏了会走逐源纯净重下，不会把坏包交给安装器。
+     */
     private static void cleanupOldApks(File dir, String keepName) {
         if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles();
         if (files == null) return;
+        String keepPart = keepName + ".part";
         for (File f : files) {
-            if (!f.getName().equals(keepName)) {
+            String name = f.getName();
+            if (!name.equals(keepName) && !name.equals(keepPart)) {
                 //noinspection ResultOfMethodCallIgnored
                 f.delete();
             }
