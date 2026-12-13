@@ -31,7 +31,7 @@ import okhttp3.ResponseBody;
  * 应用内 APK 下载器（v2.3.10 起：原来只把地址交给浏览器，部分电视没有可用浏览器）：
  * <ul>
  *   <li>优先复用已通过 SHA-256 校验的本地缓存，避免重复下载；</li>
- *   <li>多镜像（GitHub 直连 + 加速镜像）自动容错切换，下载太慢主动切源并断点续传；</li>
+ *   <li>多源（Gitee 镜像 + GitHub 直连 + 加速镜像）自动容错切换，下载太慢主动切源并断点续传；</li>
  *   <li>流式写盘，完成后 SHA-256 校验，校验通过后原子重命名；</li>
  *   <li>支持随时取消并清理临时文件。</li>
  * </ul>
@@ -230,7 +230,11 @@ public final class UpdateDownloader {
                                          File partFile, File target, String expectedSha,
                                          Callback callback, boolean slowSwitchEnabled,
                                          boolean allowResume) {
-        String label = prefix.isEmpty() ? "github" : prefix;
+        String label = UpdateMirrors.label(prefix);
+        String url = UpdateMirrors.resolve(prefix, apkUrl);
+        if (url == null) {
+            return AttemptResult.failed("下载源不适用");
+        }
         long offset = 0;
         if (allowResume && partFile.isFile()) {
             offset = partFile.length();
@@ -243,7 +247,7 @@ public final class UpdateDownloader {
             partFile.delete();
             offset = 0;
         }
-        Request.Builder requestBuilder = new Request.Builder().url(prefix + apkUrl).get();
+        Request.Builder requestBuilder = new Request.Builder().url(url).get();
         if (offset > 0) {
             requestBuilder.header("Range", "bytes=" + offset + "-");
         }

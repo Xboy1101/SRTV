@@ -45,7 +45,7 @@ public final class UpdateManager {
         if (endpoint == null || endpoint.trim().isEmpty()) return;
         autoCheckStarted = true;
 
-        UpdateChecker.check(endpoint.trim(), fallbackEndpoint(activity), new UpdateChecker.Callback() {
+        UpdateChecker.check(channelEndpoints(activity), new UpdateChecker.Callback() {
             @Override
             public void onUpdateAvailable(UpdateInfo info) {
                 if (activity.isFinishing() || promptedThisSession) return;
@@ -78,7 +78,7 @@ public final class UpdateManager {
             return;
         }
         Toast.makeText(activity, R.string.update_checking, Toast.LENGTH_SHORT).show();
-        UpdateChecker.check(endpoint.trim(), fallbackEndpoint(activity), new UpdateChecker.Callback() {
+        UpdateChecker.check(channelEndpoints(activity), new UpdateChecker.Callback() {
             @Override
             public void onUpdateAvailable(UpdateInfo info) {
                 if (activity.isFinishing()) return;
@@ -102,13 +102,24 @@ public final class UpdateManager {
         });
     }
 
-    /** 兜底渠道地址（GitHub Release 的 latest/download）；没有配置就返回 null */
-    private static String fallbackEndpoint(final Activity activity) {
+    /**
+     * 清单渠道（按顺序）：jsDelivr 主渠道 → GitHub Release 兜底 → Gitee raw 兜底。
+     * Gitee 清单靠发版脚本同步、可能滞后，放最后只作 GitHub 两路全挂时兜底。
+     * 未配置（空字符串）的渠道不加入。
+     */
+    private static java.util.List<String> channelEndpoints(final Activity activity) {
+        java.util.List<String> list = new java.util.ArrayList<>(3);
+        addEndpoint(list, activity, R.string.update_check_url);
+        addEndpoint(list, activity, R.string.update_check_url_fallback);
+        addEndpoint(list, activity, R.string.update_check_url_gitee);
+        return list;
+    }
+
+    private static void addEndpoint(java.util.List<String> list, Activity activity, int resId) {
         try {
-            String url = activity.getString(R.string.update_check_url_fallback);
-            return url == null || url.trim().isEmpty() ? null : url.trim();
-        } catch (Throwable th) {
-            return null;
+            String url = activity.getString(resId);
+            if (url != null && !url.trim().isEmpty()) list.add(url.trim());
+        } catch (Throwable ignored) {
         }
     }
 

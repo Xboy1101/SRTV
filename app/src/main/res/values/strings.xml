@@ -11,6 +11,9 @@
     <!-- 兜底渠道：GitHub Release 的 latest/download（HTTPS，UpdateMirrors 会自动套加速镜像）。
          兜底与主渠道同为上游 starriver-tv 的清单（同一版本） -->
     <string name="update_check_url_fallback" translatable="false">https://github.com/Xboy1101/starriver-tv/releases/latest/download/update.json</string>
+    <!-- Gitee 兜底渠道：镜像仓库 raw 清单（HTTPS，国内直连）。靠 release.sh 发版时同步，
+         可能滞后，只作 GitHub 两路全挂时兜底，故排最后；APK 本体另有 Gitee 下载源（UpdateMirrors） -->
+    <string name="update_check_url_gitee" translatable="false">https://gitee.com/xboy1101/starriver-tv/raw/main/update.json</string>
     <string name="commercial_config_public_key"></string>
     <string name="about_content">An Android TV player forked from TVBox. AGPL-3.0, derived from Summer TV.</string>
     <string name="about_h_content">Content</string>

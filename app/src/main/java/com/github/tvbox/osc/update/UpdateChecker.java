@@ -72,13 +72,28 @@ public final class UpdateChecker {
      * 由 {@link UpdateMirrors} 自动套加速镜像）。两者都是 HTTPS，避免清单被明文劫持后伪造 sha256。
      */
     public static void check(final String primary, final String fallback, final Callback callback) {
-        final java.util.List<String> endpoints = new java.util.ArrayList<>(2);
-        if (primary != null && (primary.startsWith("https://") || primary.startsWith("http://"))) {
-            endpoints.add(primary);
-        }
-        if (fallback != null && !fallback.equals(primary)
-                && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
-            endpoints.add(fallback);
+        java.util.List<String> list = new java.util.ArrayList<>(2);
+        list.add(primary);
+        list.add(fallback);
+        check(list, callback);
+    }
+
+    /**
+     * 多渠道检查：按顺序试每个清单地址，拿到合法清单就停。
+     * 渠道顺序由调用方决定（当前 jsDelivr → GitHub Release → Gitee raw）：
+     * Gitee 清单靠发版脚本同步、可能滞后，放最后只作 GitHub 两路全挂时的兜底，
+     * 避免滞后清单先答"无新版本"把新版挡住。全部 HTTPS，避免清单被明文劫持后伪造 sha256。
+     */
+    public static void check(final java.util.List<String> channelUrls, final Callback callback) {
+        final java.util.List<String> endpoints = new java.util.ArrayList<>();
+        if (channelUrls != null) {
+            for (String url : channelUrls) {
+                if (url != null && !url.trim().isEmpty()
+                        && (url.startsWith("https://") || url.startsWith("http://"))
+                        && !endpoints.contains(url)) {
+                    endpoints.add(url);
+                }
+            }
         }
         if (endpoints.isEmpty()) {
             MAIN.post(callback::onNoUpdate);
@@ -92,9 +107,11 @@ public final class UpdateChecker {
             // 否则兜底渠道永远没机会生效。
             boolean anyDefinitive = false;
             for (String endpoint : endpoints) {
-                for (String prefix : UpdateMirrors.candidates(endpoint)) {
+                for (String source : UpdateMirrors.candidates(endpoint)) {
+                    String url = UpdateMirrors.resolve(source, endpoint);
+                    if (url == null) continue;
                     try {
-                        Request request = new Request.Builder().url(prefix + endpoint).get().build();
+                        Request request = new Request.Builder().url(url).get().build();
                         try (Response response = client().newCall(request).execute()) {
                             ResponseBody body = response.body();
                             if (response.isSuccessful() && body != null) {
@@ -109,16 +126,16 @@ public final class UpdateChecker {
                                         break;
                                     }
                                     // 不合法的 update.json：记一笔，继续试下一个源
-                                    LOG.e("Update check: invalid update.json via " + (prefix.isEmpty() ? "direct" : prefix));
+                                    LOG.e("Update check: invalid update.json via " + UpdateMirrors.label(source));
                                 }
-                            } else if (response.code() == 404 && prefix.isEmpty()) {
+                            } else if (response.code() == 404 && source.isEmpty()) {
                                 // 该渠道明确 404：本渠道没有清单，记一笔后换下一个渠道继续试
                                 anyDefinitive = true;
                                 break;
                             }
                         }
                     } catch (Throwable th) {
-                        LOG.e("Update check failed via " + (prefix.isEmpty() ? "direct" : prefix) + ": " + th.getMessage());
+                        LOG.e("Update check failed via " + UpdateMirrors.label(source) + ": " + th.getMessage());
                     }
                 }
                 // 拿到合法清单就停；只 404 不停，继续试下一个渠道

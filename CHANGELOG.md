@@ -2,6 +2,15 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## Gitee 下载镜像接入（2026-12-13，版本号未动 2.3.17/53）
+
+移动网络直连 GitHub 下载慢，新增 Gitee 镜像仓库 xboy1101/starriver-tv（公开）作国内下载源。**代码级改动，未真机验证。**
+
+- **APK 下载候选**：顺序改为 Gitee → GitHub 直连 → gh-proxy.com → ghfast.top，首选源记忆（只记下载速度达标的源）仍排最前。Gitee 源把上游 `releases/download/<tag>/<*.apk>` 地址改写为同 tag 同文件名的 Gitee 地址；清单等非 APK 地址不改写。慢速切换、Range 断点续传、SHA-256 校验、256MB 限流全部保留；Gitee 滞后/缺失时 404 立即切下一源。
+- **清单渠道**：新增 Gitee raw update.json 作第三兜底（jsDelivr → GitHub Release → Gitee raw）。Gitee 清单靠发版脚本同步、可能滞后，放最后避免滞后清单挡住新版。
+- **release.sh**：新增 Gitee 同步步（update.json 到镜像仓库 main + 同 tag Release + 两个 APK 附件），令牌只读环境变量 `GITEE_TOKEN`（须 projects 权限），没设或失败只警告不阻断 GitHub 主渠道。
+- 镜像仓库当前只有 update.json 与 Release 附件（令牌无 keys scope，未做代码全量镜像）；发版仍走上游 starriver-tv，Gitee 只是下载镜像。
+
 ## 合并上游 v2.3.15–v2.3.17 + 更新链路复核（2026-12-13，版本号跟随上游 2.3.17/53）
 
 上游已先后并入我们的 B1–B10（v2.3.15）与播放器 18 项（v2.3.16），v2.3.17 并入源码复核 8 项（IJK 配置容错、清单 SHA-256 十六进制校验、发布脚本 6 项安全加固）。本次把上游合并回 SRTV：**慢速切换（fff361d）上游没有，合并版完整保留**——官方 2.3.17 直连爬行不切源，移动网络下载慢；合并版宽限 4 秒 + 连续 2 个 6 秒窗口低于 100KB/s 且剩余 >2MB 主动切源、Range 断点续传、首选源只记下载快的源。镜像清单仍为直连/gh-proxy.com/ghfast.top，未改顺序、未加新源。冲突处理：UpdateDownloader/UpdateChecker 取 SRTV 版（慢速切换 + 首选源语义），IjkmPlayer 取上游 IJKOptionParser 版，ExoMediaPlayer 错误码常量取上游 `ERROR_CODE_DECODING_FORMAT_UNSUPPORTED`（上游已编译通过的写法），release.sh 取上游版。
