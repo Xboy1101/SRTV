@@ -2,6 +2,35 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## 优化轮（2026-12-13，版本号未动 2.3.17/53）
+
+只做安全、可论证的优化，不改用户可见行为。**代码级改动，未真机验证。**详细报告见审计记录。
+
+更新/下载链路收尾：
+- **.part 跨进程续传**：`cleanupOldApks` 原先连当前版本的 `.part` 一起删，进程被杀/重启后重新下载只能从零下几十 MB；改为保留当前版本 `.part`，内容对不对由最终 SHA-256 校验兜底（拼坏走逐源纯净重下）。
+- **sha 校验纵深**：清单 sha256 异常（长度非 64）时下载器原先会跳过校验直接把包交给安装器；改为下载前直接失败，尝试内也无条件校验。同版本缓存校验不过的旧包顺手删掉腾空间。
+- **顶层字段 trim**：清单顶层 apkUrl/sha256 带空白时不再被误判无效（+1 单测）。
+- 清单读取限量 1MB、读超时 60→20 秒（爬行源早点失败切渠道）；下载/校验缓冲 16KB→64KB；Gson 改静态单例。
+
+启动与列表热路径：
+- **UA 表内存缓存**：`UA.random()` 原先每张海报开一次 658K asset 读盘且不关流；改为首次整表读入内存（5406 条，格式实测），之后纯内存随机取。`ImgUtil.getUrl` 懒取 UA（自带 @User-Agent=/@Headers= 时不再白抽），后缀解析改 indexOf（不再 split 现场编译正则）。
+- **EPG 后台预加载**：136K JSON 解析从 Application.onCreate 主线程移到后台线程，建好整表再发布；首页不依赖它。
+- **启动缓存清理移后台**：递归删三个缓存目录不再堵主线程。
+- 直播频道名清理正则预编译复用（每条频道多次 replaceAll 现场编译）；asset 文本（js/lib）读后缓存且补关流/短读；RegexUtils 缓存改并发安全且键含 flag（旧实现同正则不同 flag 会串）并加上限；主题选择只读一次 Hawk；DoH 列表防重复 init 翻倍。
+
+内存与泄漏：
+- UserFragment 静态 View/Adapter 字段在 onDestroy 判等置空，不再钉住已销毁的 View 层级；HomeActivity 引用处加空判；豆瓣详情缓存加上限 256。
+- EXOmPlayer 字幕 listener 设新前先摘旧（同实例重试/重播时回调不再叠加）；BaseVideoView.initPlayer 防御性释放旧实例。
+- 附带崩溃修复：libp2p.so 已被 packaging 排除，`App.getp2p()` 只 catch Exception，播磁力/荐片地址会因 UnsatisfiedLinkError 直接崩；改为 catch Throwable 并记不可用，走无 P2P 路径。
+
+包体积清理（删 66 个文件，共 764,863 字节源文件）：
+- 未用资源 30 个（含 app_bg.png 367KB、fragment_model.xml 81KB、advent_pro 字体 79KB，引用全量核查为零，含动态拼接排查）。
+- minSdk 23 下被 -v21 版恒覆盖的 6 个 base 版资源。
+- 死代码：BackupDialog/HomeIconDialog 两簇（含布局）、SpiderJS、TLSSocketFactory、urlhttp 死簇 8 文件 + 其唯一使用的 dec-0.1.2.jar（98KB）、acsbendi 整包、若干无引用小类。
+- 播放器死代码 encodeSpaceChinese（唯一调用点早已注释）。
+
+未动的大项（需决策/实测，见报告）：三套 FFmpeg 并存（lib-decoder-ffmpeg aar 约 2.85MB 进包）、universal 双 ABI 分发策略、无 import 依赖（conscrypt 可能在为老盒子 TLS 兜底，勿盲删）、大图转 WebP、resConfigs、minify/shrinkResources、配置/jar 解析移后台线程、搜索解析移 convertResponse。
+
 ## Gitee 下载镜像接入（2026-12-13，版本号未动 2.3.17/53）
 
 移动网络直连 GitHub 下载慢，新增 Gitee 镜像仓库 xboy1101/starriver-tv（公开）作国内下载源。**代码级改动，未真机验证。**
