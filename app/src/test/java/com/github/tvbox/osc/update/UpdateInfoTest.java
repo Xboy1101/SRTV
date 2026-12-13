@@ -51,6 +51,39 @@ public class UpdateInfoTest {
     }
 
     @Test
+    public void rejectsSha256ContainingNonHexCharacters() {
+        UpdateInfo info = new Gson().fromJson(JSON, UpdateInfo.class);
+        info.selectVariant("universalGenericNormal");
+        info.sha256 = "g" + SHA_A.substring(1);
+        assertFalse(info.isValid());
+    }
+
+    @Test
+    public void pythonFlavorFallsBackToUniversalPythonAsset() {
+        // 清单只发布 universal 两变体时，arm64 python 版不能落到顶层 normal 包
+        String json = "{\"versionCode\":19,"
+                + "\"apkUrl\":\"https://e.com/normal.apk\",\"sha256\":\"" + SHA_A + "\","
+                + "\"apks\":{"
+                + "\"universalGenericNormal\":{\"url\":\"https://e.com/normal.apk\",\"sha256\":\"" + SHA_A + "\"},"
+                + "\"universalGenericPython\":{\"url\":\"https://e.com/python.apk\",\"sha256\":\"" + SHA_B + "\"}}}";
+        UpdateInfo info = new Gson().fromJson(json, UpdateInfo.class);
+        info.selectVariant("arm64GenericPython");
+        assertTrue(info.isValid());
+        assertEquals("https://e.com/python.apk", info.apkUrl);
+    }
+
+    @Test
+    public void hisenseFlavorWithoutAssetIsNotValid() {
+        // hisense applicationId 不同：没有对应资产时不提示更新，避免装成另一个应用
+        String json = "{\"versionCode\":19,"
+                + "\"apkUrl\":\"https://e.com/normal.apk\",\"sha256\":\"" + SHA_A + "\","
+                + "\"apks\":{\"universalGenericNormal\":{\"url\":\"https://e.com/normal.apk\",\"sha256\":\"" + SHA_A + "\"}}}";
+        UpdateInfo info = new Gson().fromJson(json, UpdateInfo.class);
+        info.selectVariant("universalHisenseNormal");
+        assertFalse(info.isValid());
+    }
+
+    @Test
     public void legacyFlatFormatStillWorks() {
         String legacy = "{\"versionCode\":19,\"apkUrl\":\"https://e.com/a.apk\",\"sha256\":\"" + SHA_A + "\"}";
         UpdateInfo info = new Gson().fromJson(legacy, UpdateInfo.class);

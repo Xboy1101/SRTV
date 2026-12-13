@@ -36,7 +36,7 @@
 
 ## 构建
 
-需要 JDK 17、Android SDK（`compileSdk 34`、`build-tools 34.0.0` 与 `30.0.3`）。
+需要 JDK 17、Android SDK（`compileSdk 36`、`build-tools 34.0.0` 与 `30.0.3`）。当前 Wrapper 为 Gradle 8.7，Android Gradle Plugin 为 8.6.1。
 
 ```bash
 export JAVA_HOME=/path/to/jdk17
@@ -57,12 +57,13 @@ export GRADLE_USER_HOME=/path/to/gradle-home
 ./gradlew :app:testUniversalGenericNormalDebugUnitTest
 ```
 
-118 个用例。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
+128 个用例（27 个测试文件）。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
 
-注意两点：
+注意：
 
 - Robolectric 首次运行会从 Maven 下载 `android-all` 运行时 jar（约 100MB），**需要网络**；之后可离线。
 - 测试 JVM 的 `user.home` 已在 `app/build.gradle` 的 `testOptions` 里固定到 `app/build/robolectric-home`，因为容器/CI 里 `HOME` 常常不可写，Robolectric 默认写 `~/.m2` 会失败。
+- **工具链兼容提示**：AGP 8.6 官方最高支持 API 35，本工程目前使用 `compileSdk 36`；`android.suppressUnsupportedCompileSdk=36` 只隐藏提示，不会补上官方兼容性。API 36 的官方最低 AGP 为 8.9.1（Gradle 8.11.1），但当前 Chaquopy 12.0.1 较老，升级 AGP/Chaquopy 会牵涉 Python 运行时和最低系统版本，需单独做完整构建与真机回归，不能只改一个版本号。
 
 ### 构建变体
 
@@ -76,11 +77,11 @@ export GRADLE_USER_HOME=/path/to/gradle-home
 
 ### 踩坑备忘
 
-- **仓库里的 `gradlew` 是 CRLF 换行**，Linux 下会报 `/usr/bin/env: 'sh\r'`。先 `sed -i 's/\r$//' gradlew` 并 `chmod +x`。
+- **首次构建需下载 Gradle Wrapper 发行版**：当前 Wrapper 配置为 Gradle 8.7，需确保 `gradle-wrapper.properties` 中配置的发行版镜像可访问；镜像 DNS/网络不可达时，Wrapper 会在下载阶段失败。
 - **`pyramid` 模块声明了 `buildToolsVersion '30.0.3'`**，即使只构建 `normal` 变体，Gradle 配置阶段也会要求该版本，需先 `sdkmanager --install "build-tools;30.0.3"`。
 - 首次构建需要接受 SDK 许可：`yes | sdkmanager --licenses`。
-- AGP 7.4.2 官方只测到 `compileSdk 33`，本工程用 34；`gradle.properties` 已加 `android.suppressUnsupportedCompileSdk=34` 抑制警告。
-- 依赖里有 jitpack 的 `nextlib-media3ext`（约 10MB），网络不稳时会报 `Premature end of Content-Length`，重试即可。
+- 当前构建链为 AGP 8.6.1 + Gradle 8.7，项目使用 `compileSdk 36`；AGP 8.6 官方支持上限为 API 35，详见上方工具链兼容提示。
+- 项目配置了 JitPack 仓库供部分 `com.github.*` 依赖使用；JitPack 网络不稳定时可能出现依赖下载中断，确认网络后重试即可。`nextlib-media3ext` 当前从 Maven Central 坐标 `io.github.anilbeesetti` 获取。
 
 ### 签名
 

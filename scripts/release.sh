@@ -9,7 +9,7 @@
 #   审核与修复，发版一律走上游）：
 #   1. 构建 normal + python 两个变体（正式签名）
 #   2. 归档到 release/ 和 im/deliverables/
-#   3. 上传到自建服务器 http://8.137.59.94/apk/
+#   3. 上传到自建服务器（地址见 deploy.env，不在仓库里）
 #   4. 重建 update.json（应用内更新用；apkUrl 指向上游 Release 资产）
 #   5. 更新下载页 index.html（版本/大小/SHA-256/更新记录）
 #   6. git 提交并推送到 origin（上游 starriver-tv 的 main）
@@ -21,37 +21,99 @@
 #       （公开仓库用 public_repo 权限即可）。
 # 签名凭据不写进脚本：环境变量优先，否则读 keystore/signing.env（gitignore），
 #       详见 docs/SIGNING.md。keystore 密码已轮换，旧密码作废。
+# 部署配置（服务器地址/端口/账号/私钥路径/本机工具链路径）同样不写进脚本：
+#       环境变量优先，否则读 deploy.env（gitignore，模板见 deploy.env.example）。
 # =============================================================================
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-NOTE="${1:-}"
-SKIP_BUILD=0
-[ "${2:-}" = "--skip-build" ] && SKIP_BUILD=1
 
-SERVER="root@8.137.59.94"
-SSH_PORT=52659
-SSH_KEY="/vol2/@apphome/fn-deepseek-harness/im/interfaces/keys/dsh.pem"
-APK_DIR="/www/wwwroot/8.137.59.94/apk"
-PUBLIC="http://8.137.59.94/apk"
-GH_REPO="Xboy1101/starriver-tv"
-DELIVER="/vol2/@apphome/fn-deepseek-harness/im/deliverables"
+# 部署配置（服务器地址/端口/账号/私钥路径/本机工具链路径）不写死在本脚本里：
+# 仓库是公开的，写死等于公开自己的发版基础设施。优先级：环境变量 > deploy.env
+DEPLOY_ENV="${DEPLOY_ENV:-$REPO/deploy.env}"
+if [ -f "$DEPLOY_ENV" ]; then
+  # 先保存环境变量里已有的值：deploy.env 里同名项不能覆盖环境变量（优先级见上）
+  _env_saved=""
+  for _v in DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_KEY DEPLOY_APK_DIR \
+            DEPLOY_UPDATE_SCRIPT PUBLIC_BASE DELIVER_DIR APK_INDEX_HTML \
+            BUILD_JAVA_HOME BUILD_ANDROID_HOME BUILD_GRADLE_USER_HOME \
+            GRADLE_BIN GH_REPO; do
+    if [ -n "${!_v:-}" ]; then
+      _env_saved="$_env_saved
+$_v=${!_v}"
+    fi
+  done
+  set -a
+  # shellcheck disable=SC1090
+  . "$DEPLOY_ENV"
+  set +a
+  # 恢复环境变量原值（值里可能有空格/等号，按行拆第一处等号）
+  while IFS='=' read -r _k _val; do
+    [ -n "$_k" ] && export "$_k=$_val"
+  done <<EOF
+$_env_saved
+EOF
+  unset _env_saved _v _k _val
+fi
+
+require_cfg() {  # require_cfg 变量名 说明
+  local name="$1" desc="$2"
+  if [ -z "${!name:-}" ]; then
+    printf '\n缺少部署配置 %s（%s）。\n请在 %s 里配置（模板见 deploy.env.example，该文件不进仓库），\n或直接用同名环境变量传入。\n' \
+      "$name" "$desc" "$DEPLOY_ENV" >&2
+    exit 1
+  fi
+}
+
+require_cfg DEPLOY_HOST        '发布服务器地址'
+require_cfg DEPLOY_KEY         'SSH 私钥路径'
+require_cfg DEPLOY_APK_DIR     '服务器上的 APK 目录'
+require_cfg PUBLIC_BASE        '对外下载页根地址'
+require_cfg DELIVER_DIR        'APK 归档目录'
+require_cfg APK_INDEX_HTML     '下载页源文件'
+require_cfg BUILD_JAVA_HOME    'JDK 路径'
+require_cfg BUILD_ANDROID_HOME 'Android SDK 路径'
+require_cfg BUILD_GRADLE_USER_HOME 'Gradle 用户目录'
+require_cfg GRADLE_BIN         'gradle 可执行文件'
+
+SERVER="${DEPLOY_USER:-root}@$DEPLOY_HOST"
+SSH_PORT="${DEPLOY_PORT:-22}"
+SSH_KEY="$DEPLOY_KEY"
+APK_DIR="$DEPLOY_APK_DIR"
+PUBLIC="$PUBLIC_BASE"
+UPDATE_SCRIPT="${DEPLOY_UPDATE_SCRIPT:-/root/apk-update-json.py}"
+GH_REPO="${GH_REPO:-Xboy1101/starriver-tv}"
+DELIVER="$DELIVER_DIR"
 
 BUILD_ENV=(
-  "JAVA_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/jdk"
-  "ANDROID_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/sdk"
-  "GRADLE_USER_HOME=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/ghome"
+  "JAVA_HOME=$BUILD_JAVA_HOME"
+  "ANDROID_HOME=$BUILD_ANDROID_HOME"
+  "GRADLE_USER_HOME=$BUILD_GRADLE_USER_HOME"
 )
-GRADLE=/vol2/@appshare/fn-deepseek-harness/deepseek/.buildenv/gradle/bin/gradle
+GRADLE="$GRADLE_BIN"
 
 say()  { printf "\n\033[1;34m==> %s\033[0m\n" "$*"; }
 ok()   { printf "    \033[32m✓\033[0m %s\n" "$*"; }
 warn() { printf "    \033[33m!\033[0m %s\n" "$*"; }
 die()  { printf "\n\033[31m✗ %s\033[0m\n" "$*" >&2; exit 1; }
 
+# 参数可按任意顺序传入，避免 --skip-build 被误当成发布说明。
+NOTE=""
+SKIP_BUILD=0
+for arg in "$@"; do
+  case "$arg" in
+    --skip-build) SKIP_BUILD=1 ;;
+    --*) die "未知参数：$arg" ;;
+    *)
+      [ -z "$NOTE" ] || die "只能提供一段发布说明"
+      NOTE="$arg"
+      ;;
+  esac
+done
+
 # ---------------------------------------------------------------- 0. 前置检查
 cd "$REPO"
-[ -n "$NOTE" ] || die "用法：./scripts/release.sh \"本次更新说明\""
+[ -n "$NOTE" ] || die "用法：./scripts/release.sh \"本次更新说明\" [--skip-build]"
 
 VERSION=$(grep -oP 'appVersionName = "\K[0-9.]+' app/build.gradle | head -1)
 CODE=$(grep -oP 'appVersionCode = \K[0-9]+' app/build.gradle | head -1)
@@ -59,8 +121,12 @@ CODE=$(grep -oP 'appVersionCode = \K[0-9]+' app/build.gradle | head -1)
 
 say "发布星河TV v$VERSION（versionCode $CODE）"
 
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "当前目录不是 Git 工作树"
+BRANCH=$(git branch --show-current)
+[ "$BRANCH" = "main" ] || die "当前分支是 '$BRANCH'，发布脚本只允许从 main 分支发版。"
 if [ -n "$(git status --porcelain)" ]; then
-  warn "工作区有未提交改动，发布后会把它们一起提交"
+  git status --short >&2
+  die "工作区不干净。请先提交/暂存/清理现有改动，再执行发布；脚本不会自动提交无关文件。"
 fi
 
 # GitHub token
@@ -68,7 +134,7 @@ TOKEN="${GITHUB_TOKEN:-}"
 if [ -z "$TOKEN" ] && [ -f "$HOME/.git-credentials" ]; then
   TOKEN=$(grep -oP 'https://[^:]+:\K[^@]+(?=@github\.com)' "$HOME/.git-credentials" | head -1 || true)
 fi
-[ -n "$TOKEN" ] || warn "没找到 GitHub token，跳过第 7 步（GitHub Release）"
+[ -n "$TOKEN" ] || die "缺少 GitHub token：应用内更新的清单指向 GitHub Release 资产；跳过 Release 会发布一个无法下载的更新版本。请设置 GITHUB_TOKEN 或配置 ~/.git-credentials。"
 
 # ---------------------------------------------------------------- 1. 构建
 if [ "$SKIP_BUILD" = "0" ]; then
@@ -112,21 +178,27 @@ SIZE_NORMAL=$(stat -c %s "$NORMAL")
 
 # ---------------------------------------------------------------- 2. 上传服务器
 say "上传到自建服务器"
-SSH_OPTS=(-i "$SSH_KEY" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
-SSH_CMD=(ssh -i "$SSH_KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$SERVER")
+# SSH 主机指纹必须在 known_hosts 中预先核验；禁用校验会允许中间人替换上传的 APK/清单。
+# 主机指纹校验保持开启（不用 StrictHostKeyChecking=no）；但本机 passwd 家目录不存在，
+# ssh 默认的 ~/.ssh/known_hosts 路径落空，故显式指定文件位置。
+KNOWN_HOSTS_FILE="${KNOWN_HOSTS_FILE:-$HOME/.ssh/known_hosts}"
+SSH_OPTS=(-i "$SSH_KEY" -P "$SSH_PORT" -o BatchMode=yes -o UserKnownHostsFile="$KNOWN_HOSTS_FILE")
+SSH_CMD=(ssh -i "$SSH_KEY" -p "$SSH_PORT" -o BatchMode=yes -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" "$SERVER")
 scp "${SSH_OPTS[@]}" "$NORMAL" "$PYTHON" "$SERVER:$APK_DIR/" >/dev/null
 "${SSH_CMD[@]}" "cd $APK_DIR && chown www:www * && chmod a+r *" >/dev/null
 ok "两个 APK 已上传"
 
 say "重建 update.json（应用内更新清单）"
-"${SSH_CMD[@]}" "python3 /root/apk-update-json.py '$NOTE' --code $CODE" > /tmp/release-update.json
+# Base64 后再进入远端 shell，发布说明中的单引号/换行/命令符不会变成 shell 代码。
+NOTE_B64=$(printf '%s' "$NOTE" | base64 | tr -d '\r\n')
+"${SSH_CMD[@]}" "python3 $UPDATE_SCRIPT \"\$(printf '%s' '$NOTE_B64' | base64 -d)\" --code $CODE" > /tmp/release-update.json
 grep -q "\"versionCode\": $CODE" /tmp/release-update.json || die "update.json 生成异常"
 ok "update.json 已更新（versionCode $CODE）"
 
 # 仓库根目录的 update.json：APK 指向 GitHub Release 资产（HTTPS）。
 # 主渠道 jsDelivr 读它（cdn.jsdelivr.net/gh/<repo>@main/update.json），
 # 兜底渠道读 Release 的 latest/download/update.json（同一个文件，作为资产上传）。
-# 自建服务器那份仍是 http://8.137.59.94（内网/离线可用），应用只查两条 HTTPS 渠道。
+# 自建服务器那份仍在（内网/离线可用），应用只查两条 HTTPS 渠道。
 say "生成仓库根 update.json（HTTPS 渠道用）"
 python3 - "$NORMAL" "$PYTHON" "$CODE" "$VERSION" "$NOTE" "$GH_REPO" > update.json <<'PYJSON'
 import hashlib, json, os, sys
@@ -164,8 +236,9 @@ ok "仓库根 update.json 已生成（versionCode $CODE）"
 # ---------------------------------------------------------------- 3. 下载页
 say "更新下载页"
 python3 - "$VERSION" "$SIZE_NORMAL" "$SHA_NORMAL" "$NOTE" "$CODE" <<'PY'
-import re, sys
+import html, re, sys
 version, size, sha, note, code = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
+safe_note = html.escape(note, quote=True)
 p = "/vol2/@apphome/fn-deepseek-harness/im/interfaces/apk_index.html"
 s = open(p, encoding="utf-8").read()
 prev = re.search(r"StarRiverTV-v(\d+\.\d+\.\d+)-release-universal\.apk", s)
@@ -181,23 +254,24 @@ if prev and prev.group(1) != version:
     s = re.sub(r"[0-9a-f]{64}", sha, s, count=1)
     marker = "<!-- NEW-ENTRY -->"
     if marker in s:
-        s = s.replace(marker, marker + "\n    <b>v%s</b> %s<br>" % (version, note), 1)
+        s = s.replace(marker, marker + "\n    <b>v%s</b> %s<br>" % (version, safe_note), 1)
     else:
         s = s.replace("<h2>更新记录</h2>\n",
-                      "<h2>更新记录</h2>\n    <b>v%s</b> %s<br>\n" % (version, note), 1)
+                      "<h2>更新记录</h2>\n    <b>v%s</b> %s<br>\n" % (version, safe_note), 1)
     open(p, "w", encoding="utf-8").write(s)
     print("    已更新为 v%s" % version)
 else:
     print("    下载页已是 v%s，跳过" % version)
 PY
-scp "${SSH_OPTS[@]}" /vol2/@apphome/fn-deepseek-harness/im/interfaces/apk_index.html "$SERVER:$APK_DIR/index.html" >/dev/null
+scp "${SSH_OPTS[@]}" "$APK_INDEX_HTML" "$SERVER:$APK_DIR/index.html" >/dev/null
 "${SSH_CMD[@]}" "chown www:www $APK_DIR/index.html && chmod a+r $APK_DIR/index.html" >/dev/null
 ok "下载页已更新"
 
 # ---------------------------------------------------------------- 4. 提交推送
 say "提交并推送到 GitHub"
-git add -A
-if [ -n "$(git status --porcelain)" ]; then
+# 仅提交本脚本生成的应用内更新清单，不把构建机上的其他新文件误带进发布提交。
+git add -- update.json
+if [ -n "$(git diff --cached --name-only)" ]; then
   git -c user.name=opt -c user.email=opt@local commit -q -m "release: v$VERSION
 
 $NOTE"
@@ -239,7 +313,7 @@ rm -f "$push_log"
 if [ "${PUSHED:-1}" != 1 ]; then
   # 代码没推上去就建 Release，tag 会落在远端当时还停着的旧 HEAD 上（v2.3.4 踩过：tag 指到了 v2.3.3 的提交）
   warn "代码未推送成功，跳过创建 GitHub Release（否则 tag 会指向旧提交）"
-  warn "补推后手动执行：./scripts/release.sh --skip-build  或在 GitHub 上手工建 Release"
+  warn "补推后用相同更新说明重跑：./scripts/release.sh \"本次更新说明\" --skip-build，或在 GitHub 上手工建 Release"
 elif [ -n "$TOKEN" ]; then
   say "创建 GitHub Release v$VERSION"
   python3 - "$TOKEN" "$GH_REPO" "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" "$REPO/update.json" <<'PY'
@@ -289,7 +363,7 @@ if "__error__" in rel:
     rel = call(api + "/releases", payload, "POST")
     if "__error__" in rel:
         print("    创建 Release 失败:", rel)
-        print("    可稍后重试：./scripts/release.sh --skip-build")
+        print("    可稍后重试：./scripts/release.sh \"本次更新说明\" --skip-build")
         sys.exit(1)
     print("    已创建 Release", rel["html_url"])
 else:
@@ -324,7 +398,7 @@ for path in (normal, python_apk, manifest):
 
 if failed:
     print("    有资产未上传成功：", ", ".join(failed))
-    print("    重试：./scripts/release.sh --skip-build（已上传的会自动跳过）")
+    print("    重试：./scripts/release.sh \"本次更新说明\" --skip-build（已上传的会自动跳过）")
     sys.exit(1)
 PY
   RELEASED=1
@@ -365,6 +439,10 @@ if [ "${RELEASED:-0}" = 1 ]; then
     [ "$code" = "302" ] && ok "$code  $u" || die "$code  $u"
   done
 fi
+
+# 自建站点上传成功不代表应用内更新通道完成；禁止在 GitHub push/Release 未完成时显示“发布完成”。
+[ "${PUSHED:-0}" = 1 ] || die "自建下载站可能已更新，但 GitHub 代码/更新清单未推送成功；修复 origin push 后用相同发布说明和 --skip-build 重跑。"
+[ "${RELEASED:-0}" = 1 ] || die "GitHub Release 未完成；修复 Release 上传问题后用相同发布说明和 --skip-build 重跑。"
 
 printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" "$CODE"
 printf "  下载页   %s/\n" "$PUBLIC"

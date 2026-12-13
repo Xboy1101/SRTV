@@ -473,7 +473,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             }
             if (!selectedSupported && compatibleGroup == null && !unsupportedTrackErrorFired) {
                 unsupportedTrackErrorFired = true;
-                errorCode = PlaybackException.ERROR_CODE_DECODER_FORMAT_UNSUPPORTED;
+                errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
                 lastErrorMessage = "视频轨不受支持: " + selectedFormat.sampleMimeType
                         + " " + selectedFormat.codecs + " "
                         + selectedFormat.width + "x" + selectedFormat.height;
