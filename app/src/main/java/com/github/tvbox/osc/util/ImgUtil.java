@@ -35,6 +35,7 @@ import java.net.URL;
 import java.net.URLDecoder;
 
 public class ImgUtil {
+    private static final Gson GSON = new Gson();
     public static int defaultWidth = 244;
     public static int defaultHeight = 320;
 
@@ -186,6 +187,13 @@ public class ImgUtil {
         }
     }
 
+    /** 取 url 中 marker 之后、下一个 '@' 之前的值（等价于 split(marker)[1].split("@")[0]，但不编译正则） */
+    private static String suffixValue(String url, String marker) {
+        int start = url.indexOf(marker) + marker.length();
+        int end = url.indexOf('@', start);
+        return end < 0 ? url.substring(start) : url.substring(start, end);
+    }
+
     /** 把带 @Referer= / @User-Agent= / @Headers= 等后缀的图片地址转换成 Glide 可用的 GlideUrl */
     public static Object getUrl(String url) {
         if (url.startsWith("data:")) return url;
@@ -193,26 +201,28 @@ public class ImgUtil {
 
         String header = null;
         String referer = null;
-        String ua = UA.random();
+        // UA 懒取：链接自带 @User-Agent= / @Headers= 时旧代码也白抽一次随机 UA
+        String ua = null;
         String cookie = null;
 
         if (url.contains("doubanio.com") && !url.contains("@Referer=") && !url.contains("@User-Agent=")) {
-            url += "@Referer=https://api.douban.com/@User-Agent=" + ua;
+            url += "@Referer=https://api.douban.com/@User-Agent=" + UA.random();
         }
 
-        //检查链接里面是否有自定义header
+        //检查链接里面是否有自定义header（indexOf 解析，不用 split 现场编译正则）
         if (url.contains("@Headers=")) {
-            header = url.split("@Headers=")[1].split("@")[0];
+            header = suffixValue(url, "@Headers=");
             try {
                 header = URLDecoder.decode(header, "UTF-8");
             } catch (UnsupportedEncodingException e) {
                 e.printStackTrace();
             }
         }
-        if (url.contains("@Cookie=")) cookie = url.split("@Cookie=")[1].split("@")[0];
-        if (url.contains("@User-Agent=")) ua = url.split("@User-Agent=")[1].split("@")[0];
-        if (url.contains("@Referer=")) referer = url.split("@Referer=")[1].split("@")[0];
-        url = url.split("@")[0];
+        if (url.contains("@Cookie=")) cookie = suffixValue(url, "@Cookie=");
+        if (url.contains("@User-Agent=")) ua = suffixValue(url, "@User-Agent=");
+        if (url.contains("@Referer=")) referer = suffixValue(url, "@Referer=");
+        int at = url.indexOf('@');
+        if (at >= 0) url = url.substring(0, at);
         if(TextUtils.isEmpty(url)) return null;
         /*   AuthInfo authInfo = new AuthInfo(url);
         url = authInfo.url; */
@@ -224,8 +234,7 @@ public class ImgUtil {
         }*/
 
         if (!TextUtils.isEmpty(header)) {
-            JsonObject jsonInfo = new Gson()
-                .fromJson(header, JsonObject.class);
+            JsonObject jsonInfo = GSON.fromJson(header, JsonObject.class);
             for (String key: jsonInfo.keySet()) {
                 String val = jsonInfo.get(key)
                     .getAsString();
@@ -235,6 +244,7 @@ public class ImgUtil {
             if (!TextUtils.isEmpty(cookie)) {
                 builder.addHeader(HttpHeaders.COOKIE, cookie);
             }
+            if (ua == null) ua = UA.random();
             if (!TextUtils.isEmpty(ua)) {
                 builder.addHeader(HttpHeaders.USER_AGENT, ua);
             } else {

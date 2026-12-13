@@ -15,12 +15,23 @@ import java.util.HashMap;
 
 public class EpgUtil {
 
-    private static JsonObject epgDoc = null;
-    private static HashMap<String, JsonObject> epgHashMap = new HashMap<>();
+    private static volatile JsonObject epgDoc = null;
+    /** 整体替换发布：后台线程建好新表再赋值，读方不会看到建一半的表 */
+    private static volatile HashMap<String, JsonObject> epgHashMap = new HashMap<>();
+    private static volatile boolean loading = false;
 
+    /** 冷启动时调用：136K JSON 解析只在直播页用，不堵 Application.onCreate 主线程，后台预加载 */
     public static void init() {
-        if (epgDoc != null)
+        if (epgDoc != null || loading)
             return;
+        loading = true;
+        Thread t = new Thread(EpgUtil::load, "epg-init");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private static void load() {
 
         //credit by 龍
         try {
@@ -35,15 +46,18 @@ public class EpgUtil {
             br.close();
             inputStreamReader.close();
             if (!builder.toString().isEmpty()) {
-                epgDoc = new Gson().fromJson(builder.toString(), (Type) JsonObject.class);// 从builder中读取了json中的数据。
-                for (JsonElement opt : epgDoc.get("epgs").getAsJsonArray()) {
+                JsonObject doc = new Gson().fromJson(builder.toString(), (Type) JsonObject.class);// 从builder中读取了json中的数据。
+                HashMap<String, JsonObject> map = new HashMap<>();
+                for (JsonElement opt : doc.get("epgs").getAsJsonArray()) {
                     JsonObject obj = (JsonObject) opt;
                     String name = obj.get("name").getAsString().trim();
                     String[] names = name.split(",");
                     for (String string : names) {
-                        epgHashMap.put(string, obj);
+                        map.put(string, obj);
                     }
                 }
+                epgHashMap = map;
+                epgDoc = doc;
             }
 
         } catch (IOException e) {
@@ -53,8 +67,9 @@ public class EpgUtil {
 
     public static String[] getEpgInfo(String channelName) {
         try {
-            if (epgHashMap.containsKey(channelName)) {
-                JsonObject obj = epgHashMap.get(channelName);
+            HashMap<String, JsonObject> map = epgHashMap;
+            if (map.containsKey(channelName)) {
+                JsonObject obj = map.get(channelName);
                 return new String[]{
                         obj.get("logo").getAsString(),
                         obj.get("epgid").getAsString()

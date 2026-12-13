@@ -85,6 +85,10 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
     private List<Movie.Video> homeSourceRec;
     public static TvRecyclerView tvHotListForGrid;
     public static TvRecyclerView tvHotListForLine;
+    /** 本实例写入静态字段的对象，onDestroy 时判等置空，避免静态字段钉住已销毁的 View 层级 */
+    private HomeHotVodAdapter myAdapter;
+    private TvRecyclerView myGrid;
+    private TvRecyclerView myLine;
     private int doubanPage = 0;
     private boolean doubanLoading = false;
     private boolean doubanEnd = false;
@@ -165,8 +169,8 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         heroPlay.setOnFocusChangeListener(focusChangeListener);
         // 向下落到正下方的海报列；向上由 nextFocusUp 回到分类 Tab
         heroPlay.setOnKeyListener(headerEntryKeyListener);
-        tvHotListForLine = findViewById(R.id.tvHotListForLine);
-        tvHotListForGrid = findViewById(R.id.tvHotListForGrid);
+        tvHotListForLine = myLine = findViewById(R.id.tvHotListForLine);
+        tvHotListForGrid = myGrid = findViewById(R.id.tvHotListForGrid);
         tvHotListForGrid.setHasFixedSize(true);
         // Hero 占满列表可见高度：列表高度随顶栏显隐变化，每次变化后重新计算
         tvHotListForGrid.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -189,7 +193,7 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         }else if(Hawk.get(HawkConfig.HOME_REC, 0) == 1){
           tvRate= homeSourceRec != null ? "站点推荐" : "豆瓣热播";
         }
-        homeHotVodAdapter = new HomeHotVodAdapter(style,tvRate);
+        homeHotVodAdapter = myAdapter = new HomeHotVodAdapter(style,tvRate);
         heroLabel = tvRate;
         homeHotVodAdapter.registerAdapterDataObserver(heroObserver);
         attachUserHomeHeader(homeHotVodAdapter);
@@ -689,6 +693,7 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
         if (TextUtils.isEmpty(id) || HERO_DETAIL_CACHE.containsKey(id)) {
             return;
         }
+        if (HERO_DETAIL_CACHE.size() >= 256) HERO_DETAIL_CACHE.clear();
         HERO_DETAIL_CACHE.put(id, null);
         OkGo.<String>get("https://m.douban.com/rexxar/api/v2/movie/" + id + "?for_mobile=1")
                 .tag(this)
@@ -1218,5 +1223,10 @@ public class UserFragment extends BaseLazyFragment implements View.OnClickListen
                 // 未注册过（init 尚未执行），或静态适配器已被新实例替换
             }
         }
+        // 静态字段若仍指向本实例的 View/Adapter 就置空，释放旧 View 层级（含 Activity Context）；
+        // 已被新实例覆盖时不动，避免误清新页面的引用
+        if (homeHotVodAdapter == myAdapter) homeHotVodAdapter = null;
+        if (tvHotListForGrid == myGrid) tvHotListForGrid = null;
+        if (tvHotListForLine == myLine) tvHotListForLine = null;
     }
 }

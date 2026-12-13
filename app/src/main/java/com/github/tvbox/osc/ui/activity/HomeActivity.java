@@ -384,13 +384,13 @@ public class HomeActivity extends BaseActivity {
                 try {
                     Hawk.put(HawkConfig.HOME_REC_STYLE, !Hawk.get(HawkConfig.HOME_REC_STYLE, false));
                     if (Hawk.get(HawkConfig.HOME_REC_STYLE, false)) {
-                        UserFragment.tvHotListForGrid.setVisibility(View.VISIBLE);
-                        UserFragment.tvHotListForLine.setVisibility(View.GONE);
+                        if (UserFragment.tvHotListForGrid != null) UserFragment.tvHotListForGrid.setVisibility(View.VISIBLE);
+                        if (UserFragment.tvHotListForLine != null) UserFragment.tvHotListForLine.setVisibility(View.GONE);
                         Toast.makeText(HomeActivity.this, getString(R.string.hm_style_grid), Toast.LENGTH_SHORT).show();
                         tvStyle.setImageResource(R.drawable.hm_up_down);
                     } else {
-                        UserFragment.tvHotListForGrid.setVisibility(View.GONE);
-                        UserFragment.tvHotListForLine.setVisibility(View.VISIBLE);
+                        if (UserFragment.tvHotListForGrid != null) UserFragment.tvHotListForGrid.setVisibility(View.GONE);
+                        if (UserFragment.tvHotListForLine != null) UserFragment.tvHotListForLine.setVisibility(View.VISIBLE);
                         Toast.makeText(HomeActivity.this, getString(R.string.hm_style_line), Toast.LENGTH_SHORT).show();
                         tvStyle.setImageResource(R.drawable.hm_left_right);
                     }
@@ -834,7 +834,7 @@ public class HomeActivity extends BaseActivity {
         // 如果处于 VOD 删除模式，则退出该模式并刷新界面
         if (HawkConfig.hotVodDelete) {
             HawkConfig.hotVodDelete = false;
-            UserFragment.homeHotVodAdapter.notifyDataSetChanged();
+            if (UserFragment.homeHotVodAdapter != null) UserFragment.homeHotVodAdapter.notifyDataSetChanged();
             return;
         }
 

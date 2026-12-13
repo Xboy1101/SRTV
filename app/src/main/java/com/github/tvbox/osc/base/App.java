@@ -138,7 +138,12 @@ public class App extends MultiDexApplication {
         dir = getExternalCacheDir();
         FileUtils.recursiveDelete(dir);*/
 
-        FileUtils.cleanPlayerCache();
+        // 递归删三个缓存目录是纯 IO，不该堵在 Application.onCreate 主线程上；
+        // 后台低优先级线程做，删的都是可重建缓存，与启动流程无顺序依赖
+        Thread cacheCleaner = new Thread(FileUtils::cleanPlayerCache, "cache-cleaner");
+        cacheCleaner.setDaemon(true);
+        cacheCleaner.setPriority(Thread.MIN_PRIORITY);
+        cacheCleaner.start();
 
         // Public build keeps startup native-free to avoid Android 16 KB page-size compatibility dialogs.
 
@@ -156,13 +161,19 @@ public class App extends MultiDexApplication {
         }
     }
 
+    private static boolean p2pUnavailable = false;
+
     public static P2PClass getp2p() {
+        if (p2pUnavailable) return null;
         try {
             if (p == null) {
                 p = new P2PClass(FileUtils.getExternalCachePath());
             }
             return p;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // libp2p.so 已被 packaging 排除出 APK，类初始化会抛 UnsatisfiedLinkError（Error 不是 Exception）；
+            // 只 catch Exception 时播磁力/荐片地址会直接崩。记下不可用，后续直接返回 null 走无 P2P 路径
+            p2pUnavailable = true;
             LOG.e(e.toString());
             return null;
         }

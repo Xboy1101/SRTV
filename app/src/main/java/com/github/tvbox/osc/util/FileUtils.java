@@ -34,6 +34,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import okhttp3.Response;
@@ -202,12 +203,23 @@ public class FileUtils {
         return files.contains(name.trim());
     }
 
+    /** assets 内容不变（js/lib 等），读过一次就缓存文本，不再反复开流；旧实现不关流且单次 read 可能短读 */
+    private static final Map<String, String> cachedAssetText = new ConcurrentHashMap<>();
+
     public static String getAsOpen(String name) {
-        try {
-            InputStream is = App.getInstance().getAssets().open(name);
-            byte[] data = new byte[is.available()];
-            is.read(data);
-            return new String(data, "UTF-8");
+        String cached = cachedAssetText.get(name);
+        if (cached != null) return cached;
+        try (InputStream is = App.getInstance().getAssets().open(name)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            String text = out.toString("UTF-8");
+            if (cachedAssetText.size() >= 64) cachedAssetText.clear();
+            cachedAssetText.put(name, text);
+            return text;
         } catch (Exception e) {
             e.printStackTrace();
         }

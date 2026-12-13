@@ -138,6 +138,7 @@ public class OkGoHelper {
     }
 
     static void initDnsOverHttps() {
+        dnsHttpsList.clear(); // 防重复 init 时列表翻倍
         dnsHttpsList.add("关闭");
         dnsHttpsList.add("腾讯");
         dnsHttpsList.add("阿里");

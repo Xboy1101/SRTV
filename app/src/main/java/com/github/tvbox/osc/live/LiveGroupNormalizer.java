@@ -75,6 +75,13 @@ public final class LiveGroupNormalizer {
     private static final Pattern PROVINCE_PATTERN = Pattern.compile(
             "(北京|上海|天津|重庆|河北|山西|辽宁|吉林|黑龙江|江苏|浙江|安徽|福建|江西|山东|河南|湖北|湖南|广东|海南|四川|贵州|云南|陕西|甘肃|青海|内蒙古|广西|西藏|宁夏|新疆|地方|本地|省|市|县)");
 
+    /** 每条频道都要跑的清理正则，预编译复用（旧代码 replaceAll 每次现场编译） */
+    private static final Pattern WHITESPACE_PATTERN = Pattern.compile("[\\s\\u3000]+");
+    private static final Pattern COMPACT_PATTERN = Pattern.compile("[\\s\\-_·.]+");
+    private static final Pattern GENERIC_KEY_PATTERN = Pattern.compile("[\\s\\u3000\\-_·.'’]+");
+    private static final Pattern SATELLITE_HD_PATTERN = Pattern.compile("(?i)\\s*(HD|高清)$");
+    private static final Pattern SATELLITE_NAME_PATTERN = Pattern.compile(".+卫视(HD|高清)?$");
+
     private LiveGroupNormalizer() {
     }
 
@@ -222,7 +229,7 @@ public final class LiveGroupNormalizer {
         if (raw == null) return GROUP_OTHER;
         String name = EMOJI_PATTERN.matcher(raw).replaceAll("");
         name = MCP_PATTERN.matcher(name).replaceAll("");
-        name = name.replaceAll("[\\s\\u3000]+", " ").trim();
+        name = WHITESPACE_PATTERN.matcher(name).replaceAll(" ").trim();
         return name.isEmpty() ? GROUP_OTHER : name;
     }
 
@@ -287,17 +294,17 @@ public final class LiveGroupNormalizer {
     public static ChannelName canonicalChannel(String rawName, String tvgName) {
         String name = rawName == null ? "" : EMOJI_PATTERN.matcher(rawName).replaceAll("");
         name = MCP_PATTERN.matcher(name).replaceAll("");
-        name = name.replace('＋', '+').replaceAll("[\\s\\u3000]+", " ").trim();
+        name = WHITESPACE_PATTERN.matcher(name.replace('＋', '+')).replaceAll(" ").trim();
         if (name.isEmpty() && tvgName != null) name = tvgName.trim();
         if (name.isEmpty()) return new ChannelName("", "", null, Integer.MAX_VALUE);
 
-        String compact = name.replaceAll("[\\s\\-_·.]+", "").toUpperCase(Locale.ROOT);
+        String compact = COMPACT_PATTERN.matcher(name).replaceAll("").toUpperCase(Locale.ROOT);
         // 在保留分隔符的名字上匹配台号，避免「CCTV-1 4K」压缩成「CCTV14K」后被识别成 14 套
         Matcher m = CCTV_PATTERN.matcher(name.toUpperCase(Locale.ROOT));
         if (m.matches()) {
             int num = Integer.parseInt(m.group(1));
             boolean plus = m.group(2) != null;
-            String rest = m.group(3) == null ? "" : m.group(3).replaceAll("[\\s\\-_·.]+", "");
+            String rest = m.group(3) == null ? "" : COMPACT_PATTERN.matcher(m.group(3)).replaceAll("");
             if ((num == 4 || num == 8) && !plus && rest.startsWith("K")) {
                 return new ChannelName("CCTV-" + num + "K超高清", "cctv" + num + "k", GROUP_UHD, 1000 + num);
             }
@@ -321,8 +328,8 @@ public final class LiveGroupNormalizer {
             }
         }
         String key = genericKey(name);
-        if (name.endsWith("卫视") || compact.matches(".+卫视(HD|高清)?$")) {
-            String display = name.replaceAll("(?i)\\s*(HD|高清)$", "");
+        if (name.endsWith("卫视") || SATELLITE_NAME_PATTERN.matcher(compact).matches()) {
+            String display = SATELLITE_HD_PATTERN.matcher(name).replaceAll("");
             if (!NON_MAINLAND_SATELLITE.matcher(display).find()) {
                 return new ChannelName(display, genericKey(display), GROUP_SATELLITE, Integer.MAX_VALUE);
             }
@@ -332,7 +339,7 @@ public final class LiveGroupNormalizer {
 
     /** 合并用的频道键：忽略大小写、空白、连字符以及「高清 / HD / 频道」等后缀 */
     static String genericKey(String name) {
-        String key = name.replace('＋', '+').toLowerCase(Locale.ROOT).replaceAll("[\\s\\u3000\\-_·.'’]+", "");
+        String key = GENERIC_KEY_PATTERN.matcher(name.replace('＋', '+').toLowerCase(Locale.ROOT)).replaceAll("");
         String stripped = KEY_SUFFIX_PATTERN.matcher(key).replaceAll("");
         return stripped.isEmpty() ? key : stripped;
     }

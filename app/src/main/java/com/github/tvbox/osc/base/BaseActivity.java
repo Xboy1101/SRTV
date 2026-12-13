@@ -84,19 +84,20 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
 
         // takagen99 : Set Theme Color
         // 0 号位改为 Summer TV 品牌默认的夏日主题（原奈飞主题仍可在设置中选用，顺延为 7 号位）
-        if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 0) {
+        int themeSelect = Hawk.get(HawkConfig.THEME_SELECT, 0);
+        if (themeSelect == 0) {
             setTheme(R.style.SummerTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 1) {
+        } else if (themeSelect == 1) {
             setTheme(R.style.DoraeTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 2) {
+        } else if (themeSelect == 2) {
             setTheme(R.style.PepsiTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 3) {
+        } else if (themeSelect == 3) {
             setTheme(R.style.NarutoTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 4) {
+        } else if (themeSelect == 4) {
             setTheme(R.style.MinionTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 5) {
+        } else if (themeSelect == 5) {
             setTheme(R.style.YagamiTheme);
-        } else if (Hawk.get(HawkConfig.THEME_SELECT, 0) == 7) {
+        } else if (themeSelect == 7) {
             setTheme(R.style.NetfxTheme);
         } else {
             setTheme(R.style.SakuraTheme);
@@ -275,9 +276,7 @@ public abstract class BaseActivity extends AppCompatActivity implements CustomAd
 
     protected String getAssetText(String fileName) {
         StringBuilder stringBuilder = new StringBuilder();
-        try {
-            AssetManager assets = getAssets();
-            BufferedReader bf = new BufferedReader(new InputStreamReader(assets.open(fileName)));
+        try (BufferedReader bf = new BufferedReader(new InputStreamReader(getAssets().open(fileName)))) {
             String line;
             while ((line = bf.readLine()) != null) {
                 stringBuilder.append(line);

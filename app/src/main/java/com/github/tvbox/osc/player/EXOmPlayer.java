@@ -116,10 +116,23 @@ public class EXOmPlayer extends ExoMediaPlayer {
 
     }
 
+    /** 当前字幕监听：prepared() 每次回调都会设一个新的，旧的必须先摘掉，否则同实例重试/重播时回调叠加 */
+    private Player.Listener timedTextListener;
+
     public void setOnTimedTextListener(Player.Listener listener) {
+        if (mMediaPlayer != null && timedTextListener != null) {
+            mMediaPlayer.removeListener(timedTextListener);
+        }
+        timedTextListener = listener;
         if (mMediaPlayer != null && listener != null) {
             mMediaPlayer.addListener(listener);
         }
+    }
+
+    @Override
+    public void release() {
+        timedTextListener = null;
+        super.release();
     }
 
 }

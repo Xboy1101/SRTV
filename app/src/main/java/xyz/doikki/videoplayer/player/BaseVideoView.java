@@ -255,6 +255,11 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 初始化播放器
      */
     protected void initPlayer() {
+        // 防御：调用方漏 release 时旧实例（解码器+线程）会被直接覆盖泄漏，先释放再建新的
+        if (mMediaPlayer != null) {
+            mMediaPlayer.release();
+            mMediaPlayer = null;
+        }
         mMediaPlayer = mPlayerFactory.createPlayer(getContext());
         mMediaPlayer.setPlayerEventListener(this);
         setInitOptions();
