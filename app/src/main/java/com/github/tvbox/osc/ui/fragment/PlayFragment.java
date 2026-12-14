@@ -280,7 +280,8 @@ public class PlayFragment extends BaseLazyFragment {
                     autoRetryCount = 0;
                     onStablePlayReached();
                 } else if (msg.what == MSG_SITE_TIMEOUT) {
-                    onFailoverSiteResult(null, true);
+                    // 超时消息携带请求代际号；旧候选的迟到 timeout 不能误杀新候选。
+                    onFailoverSiteResult(null, true, msg.arg1);
                 } else if (msg.what == 100) {
                     stopParse();
                     errorWithRetry("嗅探错误", false);
@@ -701,22 +702,54 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     void setTip(String msg, boolean loading, boolean err) {
-        if (!isAdded()) return;
-        requireActivity().runOnUiThread(new Runnable() { //影魔
-            @Override
-            public void run() {
-                mPlayLoadTip.setText(msg);
-                mPlayLoadTip.setVisibility(View.VISIBLE);
-                mPlayLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
-                mPlayLoadErr.setVisibility(err ? View.VISIBLE : View.GONE);
-            }
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        final int session = playbackSessionSerial;
+        final int tip = tipSerial;
+        activity.runOnUiThread(() -> {
+            // 旧播放会话/已被 hideTip 取代的提示不能覆盖新状态。
+            if (session != playbackSessionSerial || tip != tipSerial) return;
+            applyTipOnUiThread(msg, loading, err);
         });
     }
 
+    /** 自动候选站提示必须同时属于当前播放会话和当前候选请求。 */
+    private void setFailoverTip(int requestSerial, String msg, boolean loading, boolean err, boolean manual) {
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        final int session = playbackSessionSerial;
+        final int tip = tipSerial;
+        activity.runOnUiThread(() -> {
+            if (session != playbackSessionSerial || tip != tipSerial
+                    || requestSerial != activeFailoverSerial) return;
+            // 自动失败链不能覆盖仍在播放的画面；用户手动换源则允许显示尝试状态。
+            if (!manual && isCurrentPlaybackActive()) {
+                stopAutomaticFailoverForActivePlayback();
+                return;
+            }
+            applyTipOnUiThread(msg, loading, err);
+        });
+    }
+
+    private void applyTipOnUiThread(String msg, boolean loading, boolean err) {
+        if (!isAdded() || mPlayLoadTip == null || mPlayLoading == null || mPlayLoadErr == null) return;
+        mPlayLoadTip.setText(msg);
+        mPlayLoadTip.setVisibility(View.VISIBLE);
+        mPlayLoading.setVisibility(loading ? View.VISIBLE : View.GONE);
+        mPlayLoadErr.setVisibility(err ? View.VISIBLE : View.GONE);
+    }
+
     void hideTip() {
-        mPlayLoadTip.setVisibility(View.GONE);
-        mPlayLoading.setVisibility(View.GONE);
-        mPlayLoadErr.setVisibility(View.GONE);
+        // 自增序号：让此前排队到主线程的 setTip/setFailoverTip 失效，避免「先 show 后 hide」顺序被反超。
+        tipSerial++;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (!isAdded() || mPlayLoadTip == null || mPlayLoading == null || mPlayLoadErr == null) return;
+            mPlayLoadTip.setVisibility(View.GONE);
+            mPlayLoading.setVisibility(View.GONE);
+            mPlayLoadErr.setVisibility(View.GONE);
+        });
     }
 
     void errorWithRetry(String err, boolean finish) {
@@ -1095,7 +1128,9 @@ public class PlayFragment extends BaseLazyFragment {
     private final Observer<AbsXml> mObserverFailoverDetail = new Observer<AbsXml>() {
         @Override
         public void onChanged(AbsXml absXml) {
-            onFailoverSiteResult(absXml, false);
+            // SourceViewModel 会把 getDetail 的 serial 写入成功/失败结果。
+            // 不匹配当前请求的响应属于旧候选迟到结果，不能推进当前换源状态机。
+            onFailoverSiteResult(absXml, false, absXml == null ? -1 : absXml.detailSerial);
         }
     };
 
@@ -1201,6 +1236,7 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     public void setData(Bundle bundle) {
+        cancelPendingFailoverRequest();
         mVodInfo = (VodInfo) bundle.getSerializable("VodInfo");
         sourceKey = bundle.getString("sourceKey");
         sourceBean = ApiConfig.get().getSource(sourceKey);
@@ -1451,6 +1487,15 @@ public class PlayFragment extends BaseLazyFragment {
      * 换线、换站只在独立播放页做；详情页小窗保持原行为。
      */
     boolean autoRetry() {
+        // 用户手动换源请求在途时，当前实例的报错/迟到错误都不得取消该请求或改走换线；
+        // 手动候选链有 12 秒超时兜底，结束后 showFailoverExhausted 会按画面是否还在区分提示。
+        if (activeFailoverManual) return true;
+        // 旧 MediaPlayer/解析回调可能在新实例已出画后才到达。
+        // 当前底层播放器仍在播放时，不能再重试、换线或消耗候选站点。
+        if (stopAutomaticFailoverForActivePlayback()) {
+            LOG.i("Ignore stale playback failure: current player is still playing");
+            return true;
+        }
         if (loadFoundVideoUrls != null && loadFoundVideoUrls.size() > 0) {
             autoRetryFromLoadFoundVideoUrls();
             return true;
@@ -1509,6 +1554,17 @@ public class PlayFragment extends BaseLazyFragment {
     private volatile PlaybackCandidates.Candidate failoverCandidate = null;
     private long playRequestAt = 0;
     private boolean firstFrameRecorded = false;
+    /** 候选站点详情请求代际号；迟到响应/超时不得影响后续候选或已成功的播放。 */
+    private int failoverRequestSerial = 0;
+    private volatile int activeFailoverSerial = -1;
+    private volatile boolean activeFailoverManual = false;
+    /** 每次用户/自动切集起播递增，用于丢弃排队到主线程的旧提示。 */
+    private volatile int playbackSessionSerial = 0;
+    /** 提示序号：hideTip 自增，使此前排队中的 setTip/setFailoverTip 失效，避免 show 反超 hide。 */
+    private volatile int tipSerial = 0;
+    /** 播放状态回调偶发丢失时，用播放位置推进作为第二重活动播放证据。 */
+    private long lastObservedPlaybackPosition = -1;
+    private long lastPlaybackProgressAtMs = 0;
     /** 黑屏检测累计的「播放中无画面」时长与上次采样位置 */
     private long blackCheckPlayingMs = 0;
     private long lastBlackCheckPosition = -1;
@@ -1520,10 +1576,74 @@ public class PlayFragment extends BaseLazyFragment {
     private long downgradePosition = 0;
     private int stablePersistTries = 0;
 
+    /**
+     * 使用播放器当前实例的真实运行状态判断是否仍在播放。
+     * 单看 STATE_READY/STATE_BUFFERING 容易把缓冲期间保留的画面误判成播放成功；
+     * VideoView.isPlaying() 会进一步检查底层播放器的 playWhenReady/播放状态。
+     */
+    private synchronized boolean isCurrentPlaybackActive() {
+        if (extPlay || mVideoView == null) return false;
+        int state = mVideoView.getCurrentPlayState();
+        // 当前实例已明确进入不可播放态（报错/空闲/准备中/播完/中止）：
+        // 立即清掉历史位置证据并判为不活跃，不能用 2.5 秒兜底把真实故障当成仍在播放。
+        // BaseVideoView 在非播放态下 getCurrentPosition() 返回 0，历史位置证据会误导兜底判断。
+        if (state == xyz.doikki.videoplayer.player.VideoView.STATE_ERROR
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_IDLE
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_PREPARING
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_PLAYBACK_COMPLETED
+                || state == xyz.doikki.videoplayer.player.VideoView.STATE_START_ABORT) {
+            lastObservedPlaybackPosition = -1;
+            lastPlaybackProgressAtMs = 0;
+            return false;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long position = mVideoView.getCurrentPosition();
+        // Exo 的 isPlaying() 在 STATE_BUFFERING + playWhenReady 时也可能返回 true，
+        // 因此必须结合 VideoView 的 STATE_PLAYING，不能把持续缓冲误判成正常播放。
+        if (state == xyz.doikki.videoplayer.player.VideoView.STATE_PLAYING && mVideoView.isPlaying()) {
+            if (position >= 0) lastObservedPlaybackPosition = position;
+            lastPlaybackProgressAtMs = now;
+            return true;
+        }
+        // 某些设备/内核先实际推进播放位置，稍后才更新 STATE_PLAYING 回调。
+        // 只在位置确实前进时才作短暂兜底；位置归零/回退立即清掉证据。
+        if (position <= 0) {
+            if (lastObservedPlaybackPosition > 0) lastPlaybackProgressAtMs = 0;
+            lastObservedPlaybackPosition = position;
+        } else if (lastObservedPlaybackPosition >= 0 && position > lastObservedPlaybackPosition + 250) {
+            lastPlaybackProgressAtMs = now;
+            lastObservedPlaybackPosition = position;
+        } else {
+            if (lastObservedPlaybackPosition >= 0 && position + 1000 < lastObservedPlaybackPosition) {
+                lastPlaybackProgressAtMs = 0;
+            }
+            lastObservedPlaybackPosition = position;
+        }
+        return lastPlaybackProgressAtMs > 0 && now - lastPlaybackProgressAtMs <= 2500;
+    }
+
+    /** 旧错误/旧候选响应到达时，若当前实例已在播放，则终止自动失败链。 */
+    private boolean stopAutomaticFailoverForActivePlayback() {
+        if (activeFailoverManual || !isCurrentPlaybackActive()) return false;
+        if (isPictureConfirmed() && !firstFrameRecorded) {
+            onFirstFrame();
+        } else {
+            cancelPendingFailoverRequest();
+            hideTip();
+        }
+        return true;
+    }
+
     private void onFirstFrame() {
         if (firstFrameRecorded || mVodInfo == null) return;
         firstFrameRecorded = true;
         mHandler.removeMessages(MSG_START_WATCHDOG);
+        // 自动失败链必须在真实起播后结束；用户主动手动换源则保留这次明确请求。
+        boolean keepManualFailover = activeFailoverManual;
+        if (!keepManualFailover) {
+            cancelPendingFailoverRequest();
+            hideTip();
+        }
         long cost = SystemClock.elapsedRealtime() - playRequestAt;
         SiteQualityStore.recordSuccess(sourceKey, cost);
         SiteQualityStore.recordSuccess(SiteQualityStore.lineKey(sourceKey, mVodInfo.playFlag), cost);
@@ -1631,7 +1751,20 @@ public class PlayFragment extends BaseLazyFragment {
             mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, 1000);
             return;
         }
+        // 用户手动换源期间保留当前画面，不让旧流的黑屏检测抢占用户请求。
+        if (activeFailoverManual) {
+            mHandler.sendEmptyMessageDelayed(MSG_BLACK_SCREEN_CHECK, BLACK_SCREEN_PERIOD_MS);
+            return;
+        }
         if (isPictureConfirmed()) {
+            // 有些设备/渲染器不会稳定触发 Controller 的 STATE_PLAYING 回调；
+            // 但 EXO 首帧回调或 IJK 视频尺寸已经确认出画时，应立即终止旧候选链。
+            // 用户手动换源期间不取消其显式请求。
+            if (isCurrentPlaybackActive() && !activeFailoverManual && !firstFrameRecorded) onFirstFrame();
+            else if (isCurrentPlaybackActive() && !activeFailoverManual) {
+                cancelPendingFailoverRequest();
+                hideTip();
+            }
             return; // 已出画，停止周期检测
         }
         long now = SystemClock.elapsedRealtime();
@@ -1755,7 +1888,18 @@ public class PlayFragment extends BaseLazyFragment {
     private void onStartWatchdog() {
         // N1：tryNextLine() 第一行直接取 mVodInfo.seriesFlags，小窗 8 秒看门狗走到换线时会撞上 NPE
         if (mVodInfo == null) return;
-        if (firstFrameRecorded || mVideoView == null || extPlay) return;
+        if (mVideoView == null || extPlay) return;
+        // 用户手动换源请求在途时，看门狗不能换线/重播把该请求清掉；按原节奏重排，等候选链自己结束。
+        // 候选链最长 12 秒（SITE_DETAIL_TIMEOUT_MS），因此这里重排次数天然有界，不占用暂停/隐藏的预算。
+        if (activeFailoverManual) {
+            mHandler.sendEmptyMessageDelayed(MSG_START_WATCHDOG, 1000);
+            return;
+        }
+        if (firstFrameRecorded) return;
+        if (isCurrentPlaybackActive()) {
+            stopAutomaticFailoverForActivePlayback();
+            return;
+        }
         if (!isResumed() || isHidden()) {
             // 暂停/隐藏时不消费看门狗：恢复后继续盯起播（上限防无限重排）
             if (watchdogRequeues++ < 180) {
@@ -1843,7 +1987,7 @@ public class PlayFragment extends BaseLazyFragment {
         if (mController != null) {
             mController.setSwitchSourceVisible(!siteCandidates.isEmpty());
         }
-        if (tryNextSite()) {
+        if (tryNextSite(true)) {
             showSwitchToast("已标记本片错配，正在切换其他源");
         } else {
             showSwitchToast("已标记本片错配，暂无更多候选源，请返回重新搜索");
@@ -1851,6 +1995,11 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private boolean tryNextSite() {
+        return tryNextSite(false);
+    }
+
+    private boolean tryNextSite(boolean manual) {
+        if (!manual && stopAutomaticFailoverForActivePlayback()) return false;
         while (!siteCandidates.isEmpty()) {
             PlaybackCandidates.Candidate c = siteCandidates.remove(0);
             if (mController != null) {
@@ -1862,10 +2011,14 @@ public class PlayFragment extends BaseLazyFragment {
                 continue;
             }
             failoverCandidate = c;
-            setTip("正在尝试「" + bean.getName() + "」", true, false);
+            int requestSerial = ++failoverRequestSerial;
+            activeFailoverSerial = requestSerial;
+            activeFailoverManual = manual;
+            setFailoverTip(requestSerial, "正在尝试「" + bean.getName() + "」", true, false, manual);
             mHandler.removeMessages(MSG_SITE_TIMEOUT);
-            mHandler.sendEmptyMessageDelayed(MSG_SITE_TIMEOUT, SITE_DETAIL_TIMEOUT_MS);
-            sourceViewModel.getDetail(c.sourceKey, c.id);
+            Message timeout = mHandler.obtainMessage(MSG_SITE_TIMEOUT, requestSerial, 0);
+            mHandler.sendMessageDelayed(timeout, SITE_DETAIL_TIMEOUT_MS);
+            sourceViewModel.getDetail(c.sourceKey, c.id, requestSerial);
             return true;
         }
         if (mController != null) {
@@ -1875,19 +2028,41 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     /** 候选站点的详情返回（或超时）。不能播就继续下一个，全部用完时提示返回换源 */
-    private void onFailoverSiteResult(AbsXml absXml, boolean timeout) {
+    private void onFailoverSiteResult(AbsXml absXml, boolean timeout, int requestSerial) {
+        // LiveData 会转发最后一次结果；必须同时匹配候选请求代际，不能只凭 sourceKey 判断。
+        if (requestSerial <= 0 || requestSerial != activeFailoverSerial) return;
+        boolean manual = activeFailoverManual;
+        // 自动候选详情可能晚于当前播放器起播返回；真实播放中的实例优先。
+        // 手动换源则保留用户明确发起的请求，即使旧画面仍在播放。
+        if (!manual && stopAutomaticFailoverForActivePlayback()) return;
         PlaybackCandidates.Candidate c = failoverCandidate;
-        if (c == null || !isAdded()) return;
+        if (c == null || !isAdded()) {
+            // 不能留下悬挂的 activeFailoverSerial（超时消息已被消费且不再重排）。
+            cancelPendingFailoverRequest();
+            return;
+        }
         Movie.Video video = absXml == null || absXml.movie == null || absXml.movie.videoList == null
                 || absXml.movie.videoList.isEmpty() ? null : absXml.movie.videoList.get(0);
         if (video != null && video.sourceKey != null && !video.sourceKey.equals(c.sourceKey)) {
-            return; // 上一个已超时站点迟到的结果
+            // 站点回传的 sourceKey 与当前候选不一致：按失败处理并继续下一个候选，
+            // 不能直接 return 让这次候选白等 12 秒超时。
+            video = null;
         }
         mHandler.removeMessages(MSG_SITE_TIMEOUT);
+        activeFailoverSerial = -1;
+        activeFailoverManual = false;
         failoverCandidate = null;
         if (!timeout && video != null && switchToSite(c, video)) return;
         SiteQualityStore.recordFailure(c.sourceKey);
-        if (!tryNextSite()) showFailoverExhausted();
+        if (!tryNextSite(manual)) showFailoverExhausted(manual);
+    }
+
+    /** 使当前在途候选详情及其 timeout 失效，但保留剩余候选供用户手动换源。 */
+    private void cancelPendingFailoverRequest() {
+        if (mHandler != null) mHandler.removeMessages(MSG_SITE_TIMEOUT);
+        activeFailoverSerial = -1;
+        activeFailoverManual = false;
+        failoverCandidate = null;
     }
 
     private boolean switchToSite(PlaybackCandidates.Candidate c, Movie.Video video) {
@@ -1926,8 +2101,48 @@ public class PlayFragment extends BaseLazyFragment {
         return false;
     }
 
-    private void showFailoverExhausted() {
-        setTip("线路和候选站点都无法播放，请返回详情页点「换源」", false, true);
+    private void showFailoverExhausted(boolean manual) {
+        // 暂停但画面仍在也属于「保留画面」：播放位置不再推进，不能只凭 isCurrentPlaybackActive() 判死。
+        boolean pausedWithPicture = mVideoView != null
+                && mVideoView.getCurrentPlayState() == xyz.doikki.videoplayer.player.VideoView.STATE_PAUSED
+                && isPictureConfirmed();
+        boolean alive = isCurrentPlaybackActive() || pausedWithPicture;
+        // 手动换源全部失败时，保留原画面并给轻提示，不盖“所有线路失败”遮罩；
+        // 但若当前画面其实已经不在播，不能再用“保留当前画面”误导用户。
+        if (manual) {
+            cancelPendingFailoverRequest();
+            hideTip();
+            if (alive) {
+                showSwitchToast("其他候选源暂时无法播放，保留当前画面");
+            } else {
+                setTip("候选源暂时无法播放，请重试或返回换源", false, true);
+            }
+            return;
+        }
+        // 当前会话已确认出过画：保留画面，绝不显示失败遮罩（出画后不会再有其他摘除路径）。
+        if (firstFrameRecorded || alive) {
+            cancelPendingFailoverRequest();
+            hideTip();
+            return;
+        }
+        // 使用底层播放器是否仍在运行判断，不仅依赖 Controller 的 STATE_PLAYING 回调。
+        if (stopAutomaticFailoverForActivePlayback()) return;
+        if (!isAdded()) return;
+        final int session = playbackSessionSerial;
+        final int tip = tipSerial;
+        final Activity activity = getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (session != playbackSessionSerial || tip != tipSerial) return;
+            // UI 队列等待期间可能已经起播，再检查一次，防止迟到的失败遮罩覆盖视频。
+            if (firstFrameRecorded) {
+                cancelPendingFailoverRequest();
+                hideTip();
+                return;
+            }
+            if (stopAutomaticFailoverForActivePlayback()) return;
+            applyTipOnUiThread("线路和候选站点都无法播放，请返回详情页点「换源」", false, true);
+        });
     }
 
     private void showSwitchToast(String text) {
@@ -1984,6 +2199,8 @@ public class PlayFragment extends BaseLazyFragment {
     }
     public void play(boolean reset) {
     	if (mVodInfo == null) return;
+        // 用户换集、重播或新起播开始后，旧候选的 timeout/详情响应不再有权更新当前 UI。
+        cancelPendingFailoverRequest();
         // 与 tryNextLine 同款三重守卫：脏数据（换线/换站后分组不存在、详情刷新替换了 seriesMap）直接崩溃
         if (mVodInfo.seriesMap == null) {
             errorWithRetry("集数数据异常", false);
@@ -1996,6 +2213,9 @@ public class PlayFragment extends BaseLazyFragment {
             return;
         }
         VodInfo.VodSeries vs = cur.get(curIdx);
+        playbackSessionSerial++;
+        lastObservedPlaybackPosition = -1;
+        lastPlaybackProgressAtMs = 0;
         playRequestAt = SystemClock.elapsedRealtime();
         firstFrameRecorded = false;
         mHandler.removeMessages(MSG_START_WATCHDOG);

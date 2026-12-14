@@ -2,6 +2,31 @@
 
 本文件顶部是本分支（星河 TV）的变更；下方「上游历史」保留 Summer TV v1.0.17 – v1.0.24 的原始记录，供追溯。
 
+## v2.3.20（自动换源遮罩残留 + 候选详情请求竞态修复）
+
+来源：审核包 `v2.3.17-failover-state-guarded`，仅取其中 `PlayFragment` 的换源状态机修复，
+合到 v2.3.19 底座上（VLC 外置播放器、Exo 首帧/SOCKS/渐进式回退、IJK 头清理等改动原样保留）。
+
+- **起播成功立即清理遮罩**：`onFirstFrame()` 在确认 `STATE_PLAYING` 后 `hideTip()`，并取消当前候选详情
+  timeout、使在途候选请求代际失效，终止自动失败链；剩余候选保留，仍可手动换源。
+- **候选详情请求带代际号**：`getDetail(sourceKey, id, serial)` 的响应与 `MSG_SITE_TIMEOUT`
+  都绑定请求序号，旧候选迟到的详情或超时不再推进当前候选状态机。
+- **换集/重播/新起播**清理旧候选请求，排队到主线程的旧提示按 `playbackSessionSerial` 丢弃。
+- **失败提示最终保护**：显示「线路和候选站点都无法播放」前再次检查是否已在播放；
+  已在播放则只清理提示，不显示失败文案。
+- **提示 View 生命周期保护**：`setTip()` / `hideTip()` 到主线程后重新检查 Fragment 与 View，
+  避免视图销毁后的异步 UI 更新。
+- **活动播放判定**：新增 `isCurrentPlaybackActive()`，结合 `STATE_PLAYING`、`isPlaying()`
+  与播放位置推进（2.5 秒窗口兜底）判断；`STATE_ERROR/IDLE/PREPARING/COMPLETED/START_ABORT`
+  立即清除历史进度证据并判为不活跃，避免首帧后短时间内的真实故障被当成仍在播放而吞掉自动恢复。
+  旧播放器/解析回调的迟到失败不再触发重试、换线或消耗候选站点。
+- **手动换源保护**：用户手动换源期间保留当前画面，起播看门狗与旧流的黑屏检测不抢占该请求；
+  手动候选全部失败按画面是否仍在播给出对应提示（在播才提示「保留当前画面」），不盖全屏失败遮罩。
+- **提示时序**：新增 `tipSerial`，`hideTip()` 自增后使此前排队中的 `setTip/setFailoverTip` 失效，
+  避免后台线程的提示在隐藏之后才落到界面。
+
+本地检查：`compileUniversalGenericNormalReleaseJavaWithJavac` 编译通过，单元测试通过。
+
 ## v2.3.19（播放器专项：VLC 外置播放器 + Exo 首帧/代理/渐进式回退 + IJK 头清理）
 
 来源：审核包 `v2.3.17-player-audit-fixed`（基于 v2.3.17 快照），本版合到 v2.3.18 底座上；
