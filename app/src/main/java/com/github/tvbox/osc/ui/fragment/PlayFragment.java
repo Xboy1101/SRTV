@@ -69,6 +69,7 @@ import com.github.tvbox.osc.player.danmu.Parser;
 import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
 import com.github.tvbox.osc.player.thirdparty.ReexPlayer;
+import com.github.tvbox.osc.player.thirdparty.VlcPlayer;
 import com.github.tvbox.osc.server.ControlManager;
 import com.github.tvbox.osc.server.RemoteServer;
 import com.github.tvbox.osc.subtitle.model.Subtitle;
@@ -943,9 +944,26 @@ public class PlayFragment extends BaseLazyFragment {
                                             callResult = Kodi.run(requireActivity(), url, playTitle, playSubtitle, headers);
                                             break;
                                         }
+                                        case 13: {
+                                            extPlay = true;
+                                            callResult = VlcPlayer.run(requireActivity(), url, playTitle, playSubtitle, headers);
+                                            break;
+                                        }
                                     }
-                                    setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + (callResult ? "成功" : "失败"), callResult, !callResult);
-                                    return;
+                                    if (callResult) {
+                                        setTip("调用外部播放器" + PlayerHelper.getPlayerName(playerType) + "成功", true, false);
+                                        return;
+                                    }
+                                    // 外部播放器未安装/无法处理当前请求（例如需要自定义 Referer）时，
+                                    // 把外部类型改回用户最后选择的内置类型，不能让 10+ 类型落入系统播放器兜底。
+                                    extPlay = false;
+                                    int fallbackPlayer = Hawk.get(HawkConfig.PLAY_TYPE, PlaybackCompatProfile.PLAYER_EXO_HW);
+                                    if (!PlaybackCompatProfile.isBuiltInPlayer(fallbackPlayer)) {
+                                        fallbackPlayer = PlaybackCompatProfile.PLAYER_EXO_HW;
+                                    }
+                                    if (mVodPlayerCfg != null) mVodPlayerCfg.put("pl", fallbackPlayer);
+                                    if (mController != null) mController.updatePlayerCfgView();
+                                    Toast.makeText(requireActivity(), "外部播放器无法打开此片源，改用内置播放器", Toast.LENGTH_SHORT).show();
                                 }
                                 // 集数数据无效：跳过外部播放器，走下面的常规播放
                             }

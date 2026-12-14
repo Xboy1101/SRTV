@@ -97,7 +97,7 @@ public class IjkmPlayer extends IjkPlayer {
                 : new java.util.HashMap<>(headers);
         try {
             if (path != null && !TextUtils.isEmpty(path)) {
-                if(path.startsWith("rtsp")){
+                if(path.regionMatches(true, 0, "rtsp://", 0, 7)){
                     mMediaPlayer.setOption(1, "infbuf", 1);
                     mMediaPlayer.setOption(1, "rtsp_transport", "tcp");
                     mMediaPlayer.setOption(1, "rtsp_flags", "prefer_tcp");
@@ -168,12 +168,15 @@ public class IjkmPlayer extends IjkPlayer {
             String name = entry.getKey();
             if (name != null && "User-Agent".equalsIgnoreCase(name.trim())) {
                 if (TextUtils.isEmpty(userAgent)) userAgent = entry.getValue();
-                // 大小写不同的 User-Agent 也只通过 FFmpeg 的专用选项设置一次。
+                // 大小写不同的 User-Agent 也只通过 FFmpeg 专用选项设置一次。
                 iterator.remove();
             }
         }
         if (!TextUtils.isEmpty(userAgent)) {
-            mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", userAgent.trim());
+            String safeUserAgent = userAgent.replace('\r', ' ').replace('\n', ' ').trim();
+            if (!safeUserAgent.isEmpty()) {
+                mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", safeUserAgent);
+            }
         }
 
         if (!headers.isEmpty()) {

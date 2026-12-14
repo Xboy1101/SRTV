@@ -88,7 +88,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
                 mMediaPlayer.setDataSource(mAppContext, uri);
             }
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -98,7 +98,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.setDataSource(new RawDataSourceProvider(fd));
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -108,7 +108,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.pause();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -118,7 +118,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.start();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -128,7 +128,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.stop();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -138,7 +138,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -161,7 +161,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         try {
             mMediaPlayer.seekTo((int) time);
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -177,7 +177,9 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         player.setOnBufferingUpdateListener(null);
         player.setOnPreparedListener(null);
         player.setOnVideoSizeChangedListener(null);
-        new Thread() {
+        player.setOnTimedTextListener(null);
+        player.setOnNativeInvokeListener(null);
+        new Thread("IjkPlayer-release") {
             @Override
             public void run() {
                 try {

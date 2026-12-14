@@ -47,8 +47,7 @@ public final class ExoMediaSourceHelper {
     private final String mUserAgent;
     private final Context mAppContext;
     private volatile OkHttpClient mOkClient = null;
-    private volatile OkHttpClient mCurrentOkClient = null;
-    private Cache mCache;
+    private volatile Cache mCache;
 
     @SuppressLint("UnsafeOptInUsageError")
     private ExoMediaSourceHelper(Context context) {
@@ -83,7 +82,6 @@ public final class ExoMediaSourceHelper {
 
     public void setOkClient(OkHttpClient client) {
         mOkClient = client;
-        mCurrentOkClient = client;
     }
 
     public MediaSource getMediaSource(String uri) {
@@ -115,18 +113,30 @@ public final class ExoMediaSourceHelper {
     @SuppressLint("UnsafeOptInUsageError")
     public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache,
                                       int errorCode, boolean forceProgressive) {
+        return getMediaSource(uri, headers, isCache, errorCode, forceProgressive, null, 0);
+    }
+
+    /**
+     * Creates a source with an optional per-source SOCKS proxy. Proxy settings are deliberately
+     * not stored on this singleton: detail preview and full-screen players may coexist.
+     */
+    @SuppressLint("UnsafeOptInUsageError")
+    public MediaSource getMediaSource(String uri, Map<String, String> headers, boolean isCache,
+                                      int errorCode, boolean forceProgressive,
+                                      String proxyHost, int proxyPort) {
         Uri contentUri = Uri.parse(uri);
-        if ("rtmp".equals(contentUri.getScheme())) {
+        String contentScheme = contentUri.getScheme();
+        if ("rtmp".equalsIgnoreCase(contentScheme)) {
             return new ProgressiveMediaSource.Factory(new RtmpDataSource.Factory())
                     .createMediaSource(MediaItem.fromUri(contentUri));
-        } else if ("rtsp".equals(contentUri.getScheme())) {
+        } else if ("rtsp".equalsIgnoreCase(contentScheme)) {
             return new RtspMediaSource.Factory().createMediaSource(MediaItem.fromUri(contentUri));
         }
         int contentType = inferContentType(uri);
         if (forceProgressive) {
             contentType = C.TYPE_OTHER;
         }
-        HttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers);
+        HttpDataSource.Factory httpFactory = createHttpDataSourceFactory(headers, proxyHost, proxyPort);
         DataSource.Factory factory = isCache
                 ? getCacheDataSourceFactory(httpFactory)
                 : getDataSourceFactory(httpFactory);
@@ -183,11 +193,18 @@ public final class ExoMediaSourceHelper {
 
     @SuppressLint("UnsafeOptInUsageError")
     private DataSource.Factory getCacheDataSourceFactory(HttpDataSource.Factory httpFactory) {
-        if (mCache == null) {
-            mCache = newCache();
+        Cache cache = mCache;
+        if (cache == null) {
+            synchronized (this) {
+                cache = mCache;
+                if (cache == null) {
+                    cache = newCache();
+                    mCache = cache;
+                }
+            }
         }
         return new CacheDataSource.Factory()
-                .setCache(mCache)
+                .setCache(cache)
                 .setUpstreamDataSourceFactory(getDataSourceFactory(httpFactory))
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
     }
@@ -206,10 +223,16 @@ public final class ExoMediaSourceHelper {
 
     /** 按本次播放请求独立构造 WarmMediaDataSource.Factory，消除跨视频 User-Agent / Header 污染。 */
     @SuppressLint("UnsafeOptInUsageError")
-    private HttpDataSource.Factory createHttpDataSourceFactory(Map<String, String> headers) {
-        OkHttpClient client = mCurrentOkClient != null ? mCurrentOkClient : mOkClient;
+    private HttpDataSource.Factory createHttpDataSourceFactory(Map<String, String> headers,
+                                                                 String proxyHost, int proxyPort) {
+        OkHttpClient client = mOkClient;
         if (client == null) {
             client = new OkHttpClient();
+        }
+        if (!TextUtils.isEmpty(proxyHost) && proxyPort > 0 && proxyPort <= 65535) {
+            // SOCKS 代理的 DNS 在网络连接时解析，避免 Exo 播放回调线程因域名解析阻塞。
+            Proxy proxy = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(proxyHost, proxyPort));
+            client = client.newBuilder().proxy(proxy).build();
         }
         String ua = mUserAgent;
         Map<String, String> cleaned = null;
@@ -241,14 +264,4 @@ public final class ExoMediaSourceHelper {
         this.mCache = cache;
     }
 
-    public void setSocksProxy(String server, int port) {
-        if (mOkClient == null) return;
-        // SOCKS 代理的 DNS 在网络连接时解析，避免 Exo 播放回调线程因域名解析阻塞。
-        Proxy proxy = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(server, port));
-        mCurrentOkClient = mOkClient.newBuilder().proxy(proxy).build();
-    }
-
-    public void clearSocksProxy() {
-        mCurrentOkClient = mOkClient;
-    }
 }

@@ -41,6 +41,7 @@ import com.github.tvbox.osc.event.RefreshEvent;
 import com.github.tvbox.osc.player.thirdparty.Kodi;
 import com.github.tvbox.osc.player.thirdparty.MXPlayer;
 import com.github.tvbox.osc.player.thirdparty.ReexPlayer;
+import com.github.tvbox.osc.player.thirdparty.VlcPlayer;
 import com.github.tvbox.osc.subtitle.widget.SimpleSubtitleView;
 import com.github.tvbox.osc.ui.activity.DetailActivity;
 import com.github.tvbox.osc.ui.activity.HomeActivity;
@@ -758,6 +759,9 @@ public class VodController extends BaseController {
                     if (KodiExist) {
                         players.add(12);
                     }
+                    if (vlcPlayerExist) {
+                        players.add(13);
+                    }
                     int defaultPos = Math.max(0, players.indexOf(currentPlayer));
                     SelectDialog<Integer> dialog = new SelectDialog<>(mActivity);
                     dialog.setTip(HomeActivity.getRes().getString(R.string.dia_player));
@@ -1086,6 +1090,7 @@ public class VodController extends BaseController {
     private boolean mxPlayerExist = false;
     private boolean reexPlayerExist = false;
     private boolean KodiExist = false;
+    private boolean vlcPlayerExist = false;
 
     public void setPlayerConfig(JSONObject playerCfg) {
         this.mPlayerConfig = playerCfg;
@@ -1093,6 +1098,7 @@ public class VodController extends BaseController {
         mxPlayerExist = MXPlayer.getPackageInfo() != null;
         reexPlayerExist = ReexPlayer.getPackageInfo() != null;
         KodiExist = Kodi.getPackageInfo() != null;
+        vlcPlayerExist = VlcPlayer.isInstalled();
     }
 
     public void updatePlayerCfgView() {
