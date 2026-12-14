@@ -6,13 +6,17 @@ import android.os.Looper;
 
 import com.github.tvbox.osc.util.LOG;
 
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
-import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -24,24 +28,13 @@ import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 
-/**
- * 应用内 APK 下载器（v2.3.10 起：原来只把地址交给浏览器，部分电视没有可用浏览器）：
- * <ul>
- *   <li>优先复用已通过 SHA-256 校验的本地缓存，避免重复下载；</li>
- *   <li>多镜像（GitHub 直连 + 加速镜像）自动容错切换；</li>
- *   <li>流式写盘并同步计算 SHA-256，校验通过后原子重命名；</li>
- *   <li>支持随时取消并清理临时文件。</li>
- * </ul>
- */
+/** 应用内 APK 下载器：自有镜像优先、HTTP Range 断点续传、SHA-256 校验后再交系统安装器。 */
 public final class UpdateDownloader {
 
     public interface Callback {
         void onProgress(int percent, long downloadedBytes, long totalBytes);
-
         void onSuccess(File apkFile);
-
         void onFailed(String reason);
-
         void onCancelled();
     }
 
@@ -51,10 +44,10 @@ public final class UpdateDownloader {
 
         public void cancel() {
             cancelled.set(true);
-            Call c = activeCall;
-            if (c != null) {
+            Call call = activeCall;
+            if (call != null) {
                 try {
-                    c.cancel();
+                    call.cancel();
                 } catch (Throwable ignored) {
                 }
             }
@@ -68,22 +61,18 @@ public final class UpdateDownloader {
     private static final ExecutorService IO = Executors.newSingleThreadExecutor();
     private static volatile Handler mainHandler;
     private static volatile OkHttpClient client;
-
-    /** 安装包体积上限：正常 APK 约 40MB；超过即判定镜像异常，不再继续灌包 */
     private static final long MAX_APK_BYTES = 256L * 1024 * 1024;
 
     private UpdateDownloader() {
     }
 
-    private static void postMain(Runnable r) {
+    private static void postMain(Runnable runnable) {
         if (mainHandler == null) {
             synchronized (UpdateDownloader.class) {
-                if (mainHandler == null) {
-                    mainHandler = new Handler(Looper.getMainLooper());
-                }
+                if (mainHandler == null) mainHandler = new Handler(Looper.getMainLooper());
             }
         }
-        mainHandler.post(r);
+        mainHandler.post(runnable);
     }
 
     private static OkHttpClient client() {
@@ -92,7 +81,8 @@ public final class UpdateDownloader {
                 if (client == null) {
                     client = new OkHttpClient.Builder()
                             .connectTimeout(10, TimeUnit.SECONDS)
-                            .readTimeout(30, TimeUnit.SECONDS)
+                            // 移动网络切换/弱信号时允许较长空闲窗口；超时后保留 .part 并切换镜像续传。
+                            .readTimeout(60, TimeUnit.SECONDS)
                             .followRedirects(true)
                             .followSslRedirects(true)
                             .build();
@@ -113,189 +103,246 @@ public final class UpdateDownloader {
 
     public static DownloadHandle download(final Context context, final UpdateInfo info, final Callback callback) {
         final DownloadHandle handle = new DownloadHandle();
-        final Context appCtx = context.getApplicationContext();
-        IO.execute(() -> {
-            File target = getTargetApkFile(appCtx, info.versionCode);
-            String expectedSha = info.sha256 == null ? "" : info.sha256.trim().toLowerCase(Locale.ROOT);
-            // 1. 复用已校验完整的本地缓存
-            if (target.isFile() && target.length() > 0 && verifySha256(target, expectedSha)) {
+        final Context appContext = context.getApplicationContext();
+        IO.execute(() -> runDownload(appContext, info, callback, handle));
+        return handle;
+    }
+
+    private static void runDownload(Context context, UpdateInfo info, Callback callback, DownloadHandle handle) {
+        if (info == null || !info.isValid()) {
+            postMain(() -> callback.onFailed("更新信息无效：下载地址必须为 HTTPS，且 SHA-256 必须为 64 位十六进制"));
+            return;
+        }
+
+        File target = getTargetApkFile(context, info.versionCode);
+        File partFile = new File(target.getParentFile(), target.getName() + ".part");
+        String expectedSha = info.sha256.trim().toLowerCase(Locale.ROOT);
+
+        if (target.isFile() && target.length() > 0 && verifySha256(target, expectedSha)) {
+            postMain(() -> {
+                if (!handle.isCancelled()) {
+                    callback.onProgress(100, target.length(), target.length());
+                    callback.onSuccess(target);
+                }
+            });
+            return;
+        }
+
+        cleanupOldApks(target.getParentFile(), target.getName(), partFile.getName());
+        if (partFile.exists() && partFile.length() > MAX_APK_BYTES) deleteQuietly(partFile);
+        // 进程若在文件全部落盘后、rename 前被系统回收，先校验并恢复完整临时包，避免重复下载。
+        if (partFile.isFile() && partFile.length() > 0 && verifySha256(partFile, expectedSha)) {
+            if (target.exists()) deleteQuietly(target);
+            if (partFile.renameTo(target)) {
+                final long recoveredSize = target.length();
                 postMain(() -> {
                     if (!handle.isCancelled()) {
-                        callback.onProgress(100, target.length(), target.length());
+                        callback.onProgress(100, recoveredSize, recoveredSize);
                         callback.onSuccess(target);
                     }
                 });
                 return;
             }
-            cleanupOldApks(target.getParentFile(), target.getName());
+        }
 
-            List<String> prefixes = UpdateMirrors.candidates(info.apkUrl);
-            String lastError = "下载失败";
-            for (String prefix : prefixes) {
-                if (handle.isCancelled()) {
-                    postMain(callback::onCancelled);
-                    return;
-                }
-                String url = prefix + info.apkUrl;
-                File partFile = new File(target.getParentFile(), target.getName() + ".part");
-                try {
-                    if (partFile.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        partFile.delete();
+        List<String> urls = new ArrayList<>(UpdateMirrors.downloadCandidates(info.apkUrl, info.apkMirrors));
+        if (urls.isEmpty()) {
+            postMain(() -> callback.onFailed("没有可用的 HTTPS 下载地址"));
+            return;
+        }
+
+        String lastError = "下载失败";
+        // 若已有断点偏移被源站拒绝，只对该 URL 追加一次“从头下载”的重试；不反复循环坏源。
+        Set<String> freshRetryUrls = new HashSet<>();
+        for (int urlIndex = 0; urlIndex < urls.size(); urlIndex++) {
+            String url = urls.get(urlIndex);
+            if (handle.isCancelled()) {
+                deleteQuietly(partFile);
+                postMain(callback::onCancelled);
+                return;
+            }
+
+            long requestedOffset = partFile.isFile() ? partFile.length() : 0L;
+            boolean discardPartial = false;
+            Call call = null;
+            try {
+                Request.Builder requestBuilder = new Request.Builder().url(url).get();
+                if (requestedOffset > 0) requestBuilder.header("Range", "bytes=" + requestedOffset + "-");
+
+                call = client().newCall(requestBuilder.build());
+                handle.activeCall = call;
+                try (Response response = call.execute()) {
+                    ResponseBody body = response.body();
+                    if (response.code() == 416) {
+                        lastError = "服务器不接受当前断点位置";
+                        if (requestedOffset > 0 && freshRetryUrls.add(url)) {
+                            // 断点偏移超出服务器文件长度：同一源站再请求一次完整文件，随后才切下一个镜像。
+                            deleteQuietly(partFile);
+                            urls.add(urlIndex + 1, url);
+                        }
+                        continue;
                     }
-                    Request request = new Request.Builder().url(url).get().build();
-                    Call call = client().newCall(request);
-                    handle.activeCall = call;
-                    try (Response response = call.execute()) {
-                        ResponseBody body = response.body();
-                        if (!response.isSuccessful() || body == null) {
-                            lastError = "HTTP " + response.code();
-                            LOG.e("Update download HTTP " + response.code() + " via " + (prefix.isEmpty() ? "github" : prefix));
-                            continue;
-                        }
-                        long total = body.contentLength();
-                        if (total > MAX_APK_BYTES) {
-                            lastError = "安装包过大";
-                            LOG.e("Update download too large via " + (prefix.isEmpty() ? "github" : prefix) + ": " + total);
-                            continue;
-                        }
-                        long downloaded = 0;
-                        int lastPercent = -1;
-                        long lastNotifyMs = 0;
-                        boolean tooBig = false;
-                        MessageDigest md = MessageDigest.getInstance("SHA-256");
-                        byte[] buf = new byte[16 * 1024];
-                        try (InputStream in = body.byteStream();
-                             FileOutputStream fos = new FileOutputStream(partFile)) {
-                            int n;
-                            while ((n = in.read(buf)) != -1) {
-                                if (handle.isCancelled()) {
-                                    break;
-                                }
-                                fos.write(buf, 0, n);
-                                md.update(buf, 0, n);
-                                downloaded += n;
-                                if (downloaded > MAX_APK_BYTES) {
-                                    tooBig = true;
-                                    break;
-                                }
-                                int percent = total > 0 ? (int) Math.min(99, (downloaded * 100L) / total) : -1;
-                                long now = System.currentTimeMillis();
-                                if (percent != lastPercent || now - lastNotifyMs >= 250) {
-                                    lastPercent = percent;
-                                    lastNotifyMs = now;
-                                    final int p = percent;
-                                    final long d = downloaded;
-                                    final long t = total;
-                                    postMain(() -> {
-                                        if (!handle.isCancelled()) {
-                                            callback.onProgress(p, d, t);
-                                        }
-                                    });
-                                }
-                            }
-                            fos.flush();
-                        }
-                        if (handle.isCancelled()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            partFile.delete();
-                            postMain(callback::onCancelled);
-                            return;
-                        }
-                        if (tooBig) {
-                            //noinspection ResultOfMethodCallIgnored
-                            partFile.delete();
-                            lastError = "安装包过大";
-                            LOG.e("Update download exceeded size limit via " + (prefix.isEmpty() ? "github" : prefix));
-                            continue;
-                        }
-                        String actualSha = bytesToHex(md.digest());
-                        if (!expectedSha.isEmpty() && !expectedSha.equalsIgnoreCase(actualSha)) {
-                            //noinspection ResultOfMethodCallIgnored
-                            partFile.delete();
-                            lastError = "安装包校验失败";
-                            LOG.e("Update sha256 mismatch via " + (prefix.isEmpty() ? "github" : prefix)
-                                    + ": expected=" + expectedSha + ", actual=" + actualSha);
-                            continue;
-                        }
-                        if (target.exists()) {
-                            //noinspection ResultOfMethodCallIgnored
-                            target.delete();
-                        }
-                        if (!partFile.renameTo(target)) {
-                            //noinspection ResultOfMethodCallIgnored
-                            partFile.delete();
-                            lastError = "保存安装包失败";
-                            continue;
-                        }
-                        UpdateMirrors.remember(prefix);
-                        final long finalSize = target.length();
-                        postMain(() -> {
-                            if (!handle.isCancelled()) {
-                                callback.onProgress(100, finalSize, finalSize);
-                                callback.onSuccess(target);
-                            }
-                        });
-                        return;
+                    if (!response.isSuccessful() || body == null) {
+                        lastError = "HTTP " + response.code();
+                        LOG.e("Update download HTTP " + response.code() + " from " + url);
+                        continue;
                     }
-                } catch (Throwable th) {
-                    //noinspection ResultOfMethodCallIgnored
-                    partFile.delete();
+
+                    final boolean append;
+                    final long total;
+                    if (response.code() == 206) {
+                        DownloadRange range = DownloadRange.parse(response.header("Content-Range"));
+                        if (range == null || !range.startsAt(requestedOffset)) {
+                            if (requestedOffset > 0 && freshRetryUrls.add(url)) {
+                                deleteQuietly(partFile);
+                                urls.add(urlIndex + 1, url);
+                                lastError = "服务器返回的断点范围不匹配，已改为完整下载";
+                                continue;
+                            }
+                            discardPartial = true;
+                            throw new IOException("服务器返回了无效的 Content-Range");
+                        }
+                        append = requestedOffset > 0;
+                        long responseBytes = body.contentLength();
+                        total = range.total > 0 ? range.total
+                                : (responseBytes > 0 ? requestedOffset + responseBytes : -1L);
+                    } else if (response.code() == 200) {
+                        // 源站不支持 Range：服务端从头返回，必须覆盖旧临时文件，不能重复追加。
+                        append = false;
+                        total = body.contentLength();
+                    } else {
+                        lastError = "不支持的 HTTP 状态：" + response.code();
+                        continue;
+                    }
+
+                    if (total > MAX_APK_BYTES) {
+                        discardPartial = true;
+                        throw new IOException("安装包超过大小限制");
+                    }
+
+                    long downloaded = append ? requestedOffset : 0L;
+                    int lastPercent = -1;
+                    long lastNotifyMs = 0L;
+                    byte[] buffer = new byte[32 * 1024];
+                    try (InputStream input = body.byteStream();
+                         FileOutputStream output = new FileOutputStream(partFile, append)) {
+                        int count;
+                        while ((count = input.read(buffer)) != -1) {
+                            if (handle.isCancelled()) break;
+                            output.write(buffer, 0, count);
+                            downloaded += count;
+                            if (downloaded > MAX_APK_BYTES) {
+                                discardPartial = true;
+                                throw new IOException("安装包超过大小限制");
+                            }
+                            int percent = total > 0 ? (int) Math.min(99L, downloaded * 100L / total) : -1;
+                            long now = System.currentTimeMillis();
+                            if (percent != lastPercent || now - lastNotifyMs >= 250L) {
+                                lastPercent = percent;
+                                lastNotifyMs = now;
+                                final int progress = percent;
+                                final long current = downloaded;
+                                final long expected = total;
+                                postMain(() -> {
+                                    if (!handle.isCancelled()) callback.onProgress(progress, current, expected);
+                                });
+                            }
+                        }
+                        output.flush();
+                    }
+
                     if (handle.isCancelled()) {
+                        deleteQuietly(partFile);
                         postMain(callback::onCancelled);
                         return;
                     }
-                    lastError = th.getMessage() == null ? th.getClass().getSimpleName() : th.getMessage();
-                    LOG.e("Update download failed via " + (prefix.isEmpty() ? "github" : prefix) + ": " + lastError);
-                } finally {
-                    handle.activeCall = null;
+                    if (total > 0 && downloaded != total) {
+                        // 保留已下载字节，下个镜像通过 Range 继续；如果该镜像不支持 Range 会自动从头覆盖。
+                        throw new EOFException("下载未完成，已接收 " + downloaded + "/" + total + " 字节");
+                    }
+                    if (!verifySha256(partFile, expectedSha)) {
+                        discardPartial = true;
+                        throw new IOException("SHA-256 校验失败");
+                    }
+                    if (target.exists() && !target.delete()) {
+                        throw new IOException("无法替换旧安装包");
+                    }
+                    if (!partFile.renameTo(target)) {
+                        throw new IOException("保存安装包失败");
+                    }
+
+                    UpdateMirrors.rememberCandidate(info.apkUrl, url);
+                    final long finalSize = target.length();
+                    postMain(() -> {
+                        if (!handle.isCancelled()) {
+                            callback.onProgress(100, finalSize, finalSize);
+                            callback.onSuccess(target);
+                        }
+                    });
+                    return;
                 }
+            } catch (Exception e) {
+                lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                LOG.e("Update download failed from " + url + ": " + lastError);
+                if (discardPartial) deleteQuietly(partFile);
+                if (handle.isCancelled()) {
+                    deleteQuietly(partFile);
+                    postMain(callback::onCancelled);
+                    return;
+                }
+                // 网络超时/断流时保留 .part，下一镜像继续 Range；内容校验或 Range 元数据异常则清理重来。
+            } finally {
+                handle.activeCall = null;
             }
-            final String err = lastError;
-            postMain(() -> {
-                if (!handle.isCancelled()) {
-                    callback.onFailed(err);
-                }
-            });
+        }
+
+        final String error = lastError;
+        postMain(() -> {
+            if (!handle.isCancelled()) callback.onFailed(error);
+            else callback.onCancelled();
         });
-        return handle;
     }
 
     static boolean verifySha256(File file, String expectedHex) {
-        if (file == null || !file.isFile() || expectedHex == null || expectedHex.length() != 64) {
-            return false;
-        }
-        try (InputStream in = new FileInputStream(file)) {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] buf = new byte[16 * 1024];
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                md.update(buf, 0, n);
-            }
-            return expectedHex.equalsIgnoreCase(bytesToHex(md.digest()));
-        } catch (Throwable th) {
+        if (file == null || !file.isFile() || expectedHex == null || expectedHex.length() != 64) return false;
+        try (InputStream input = new FileInputStream(file)) {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[32 * 1024];
+            int count;
+            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
+            return expectedHex.equalsIgnoreCase(bytesToHex(digest.digest()));
+        } catch (Throwable ignored) {
             return false;
         }
     }
 
-    private static void cleanupOldApks(File dir, String keepName) {
+    private static void cleanupOldApks(File dir, String keepName, String keepPartName) {
         if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles();
         if (files == null) return;
-        for (File f : files) {
-            if (!f.getName().equals(keepName)) {
-                //noinspection ResultOfMethodCallIgnored
-                f.delete();
+        for (File file : files) {
+            String name = file.getName();
+            if (name.equals(keepName) || name.equals(keepPartName)) continue;
+            // 只清理本下载器生成的 APK 临时文件，避免误删 updates 目录里的其他数据。
+            if (name.startsWith("StarRiverTV-update-") && (name.endsWith(".apk") || name.endsWith(".apk.part"))) {
+                deleteQuietly(file);
             }
+        }
+    }
+
+    private static void deleteQuietly(File file) {
+        if (file != null && file.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            file.delete();
         }
     }
 
     static String bytesToHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) {
-            sb.append(Character.forDigit((b >> 4) & 0xF, 16));
-            sb.append(Character.forDigit(b & 0xF, 16));
+        StringBuilder builder = new StringBuilder(bytes.length * 2);
+        for (byte value : bytes) {
+            builder.append(Character.forDigit((value >> 4) & 0xF, 16));
+            builder.append(Character.forDigit(value & 0xF, 16));
         }
-        return sb.toString();
+        return builder.toString();
     }
 }

@@ -63,6 +63,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -646,13 +647,19 @@ public class FastSearchActivity extends BaseActivity {
                     try {
                         sourceViewModel.getSearch(task[0], task[1], serial);
                     } catch (Exception e) {
-
+                        com.github.tvbox.osc.util.LOG.e("Fast search task failed for " + task[0] + ": " + e.getMessage());
+                        EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
                     }
                 }
             };
             // V13：登记任务参数，供 onResume 恢复时用新代际号重发
             searchTaskParams.put(job, task);
-            searchExecutorService.execute(job);
+            try {
+                searchExecutorService.execute(job);
+            } catch (RejectedExecutionException e) {
+                searchTaskParams.remove(job);
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
+            }
         }
         return true;
     }

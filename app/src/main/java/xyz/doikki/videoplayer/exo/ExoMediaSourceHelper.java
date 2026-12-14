@@ -243,7 +243,8 @@ public final class ExoMediaSourceHelper {
 
     public void setSocksProxy(String server, int port) {
         if (mOkClient == null) return;
-        Proxy proxy = new Proxy(Proxy.Type.SOCKS, new InetSocketAddress(server, port));
+        // SOCKS 代理的 DNS 在网络连接时解析，避免 Exo 播放回调线程因域名解析阻塞。
+        Proxy proxy = new Proxy(Proxy.Type.SOCKS, InetSocketAddress.createUnresolved(server, port));
         mCurrentOkClient = mOkClient.newBuilder().proxy(proxy).build();
     }
 

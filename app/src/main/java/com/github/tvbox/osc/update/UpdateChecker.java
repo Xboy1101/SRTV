@@ -73,11 +73,10 @@ public final class UpdateChecker {
      */
     public static void check(final String primary, final String fallback, final Callback callback) {
         final java.util.List<String> endpoints = new java.util.ArrayList<>(2);
-        if (primary != null && (primary.startsWith("https://") || primary.startsWith("http://"))) {
+        if (UpdateInfo.isHttpsUrl(primary)) {
             endpoints.add(primary);
         }
-        if (fallback != null && !fallback.equals(primary)
-                && (fallback.startsWith("https://") || fallback.startsWith("http://"))) {
+        if (UpdateInfo.isHttpsUrl(fallback) && !fallback.equals(primary)) {
             endpoints.add(fallback);
         }
         if (endpoints.isEmpty()) {

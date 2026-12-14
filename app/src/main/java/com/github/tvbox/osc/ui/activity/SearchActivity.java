@@ -92,6 +92,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import me.jessyan.autosize.utils.AutoSizeUtils;
@@ -966,12 +967,22 @@ public class SearchActivity extends BaseActivity {
                 final Runnable task = new Runnable() {
                     @Override
                     public void run() {
-                        sourceViewModel.getSearch(key, q, serial);
+                        try {
+                            sourceViewModel.getSearch(key, q, serial);
+                        } catch (Exception e) {
+                            LOG.e("Search task failed for " + key + ": " + e.getMessage());
+                            EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
+                        }
                     }
                 };
                 // V13：登记任务参数，供 onResume 恢复时用新代际号重发
                 searchTaskParams.put(task, new String[]{key, q});
-                sourceViewModel.execute(task);
+                try {
+                    sourceViewModel.execute(task);
+                } catch (RejectedExecutionException e) {
+                    searchTaskParams.remove(task);
+                    EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
+                }
             }
         }
         return true;

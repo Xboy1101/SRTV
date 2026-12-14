@@ -66,4 +66,61 @@ public class UpdateInfoTest {
         assertTrue(info.isValid());
         assertEquals("https://e.com/a.apk", info.apkUrl);
     }
+
+    @Test
+    public void selectedVariantUsesOnlyItsOwnMirrors() {
+        String json = "{"
+                + "\"versionCode\":20,"
+                + "\"mirrors\":[\"https://cdn.example.com/normal.apk\"],"
+                + "\"apks\":{\"arm64GenericNormal\":{" 
+                + "\"url\":\"https://gitee.com/x/y/releases/download/v20/app.apk\","
+                + "\"sha256\":\"" + SHA_A + "\","
+                + "\"mirrors\":[\"https://cdn.example.com/arm64.apk\"]"
+                + "}}}";
+        UpdateInfo info = new Gson().fromJson(json, UpdateInfo.class);
+        info.selectVariant("arm64GenericNormal");
+        assertTrue(info.isValid());
+        assertEquals("https://gitee.com/x/y/releases/download/v20/app.apk", info.apkUrl);
+        assertEquals(1, info.apkMirrors.size());
+        assertEquals("https://cdn.example.com/arm64.apk", info.apkMirrors.get(0));
+    }
+
+    @Test
+    public void doesNotApplyTopLevelMirrorToVariantWithoutOwnMirror() {
+        String json = "{"
+                + "\"versionCode\":20,"
+                + "\"mirrors\":[\"https://cdn.example.com/normal-only.apk\"],"
+                + "\"apks\":{\"universalGenericPython\":{" 
+                + "\"url\":\"https://gitee.com/x/y/releases/download/v20/python.apk\","
+                + "\"sha256\":\"" + SHA_B + "\""
+                + "}}}";
+        UpdateInfo info = new Gson().fromJson(json, UpdateInfo.class);
+        info.selectVariant("universalGenericPython");
+        assertTrue(info.isValid());
+        assertTrue(info.apkMirrors.isEmpty());
+    }
+
+    @Test
+    public void doesNotFallbackToNormalApkWhenVariantIsMissing() {
+        String json = "{"
+                + "\"versionCode\":20,"
+                + "\"apkUrl\":\"https://gitee.com/x/y/normal.apk\","
+                + "\"sha256\":\"" + SHA_A + "\","
+                + "\"apks\":{\"universalGenericPython\":{" 
+                + "\"url\":\"https://gitee.com/x/y/python.apk\","
+                + "\"sha256\":\"" + SHA_B + "\""
+                + "}}}";
+        UpdateInfo info = new Gson().fromJson(json, UpdateInfo.class);
+        info.selectVariant("universalGenericNormal");
+        assertFalse(info.isValid());
+        assertTrue(info.apkMirrors.isEmpty());
+    }
+
+    @Test
+    public void rejectsInsecureHttpDownloadUrl() {
+        UpdateInfo info = new Gson().fromJson(
+                "{\"versionCode\":1,\"apkUrl\":\"http://example.com/app.apk\",\"sha256\":\"" + SHA_A + "\"}",
+                UpdateInfo.class);
+        assertFalse(info.isValid());
+    }
 }

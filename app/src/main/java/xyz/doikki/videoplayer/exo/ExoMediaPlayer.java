@@ -583,30 +583,26 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             return;
         }
         String[] proxyServers = proxyServer.split("\\s+|,|;|，");
-        if (retriedTimes > proxyServers.length - 1) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
+        // 坏配置只跳过当前条目，继续尝试后面的备用代理；支持 [IPv6]:port。
+        while (retriedTimes < proxyServers.length) {
+            String candidate = proxyServers[retriedTimes++];
+            SocksProxyAddress endpoint = SocksProxyAddress.parse(candidate);
+            if (endpoint == null) {
+                Log.w("tag--", "Skip invalid SOCKS proxy: " + candidate);
+                continue;
             }
-            return;
+            try {
+                mMediaSourceHelper.setSocksProxy(endpoint.host, endpoint.port);
+                setDataSource(path, headers);
+                prepareAsync();
+                start();
+                return;
+            } catch (Exception e) {
+                Log.w("tag--", "SOCKS proxy retry failed: " + candidate + ": " + e.getMessage());
+            }
         }
-        String[] ps = proxyServers[retriedTimes].split(":");
-        if (ps.length != 2) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-            }
-            return;
-        }
-        try {
-            mMediaSourceHelper.setSocksProxy(ps[0], Integer.parseInt(ps[1]));
-            retriedTimes++;
-            setDataSource(path, headers);
-            prepareAsync();
-            start();
-        } catch (Exception e) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-            }
-            return;
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onError(error.errorCode, lastErrorMessage);
         }
     }
 
