@@ -54,7 +54,7 @@ public class ImgUtil {
 
     public static Style initStyle() {
         String bStyle = ApiConfig.get().getHomeSourceBean().getStyle();
-        if(!bStyle.isEmpty()){
+        if(!TextUtils.isEmpty(bStyle)){
             try {
                 JSONObject jsonObject = new JSONObject(bStyle);
                 float ratio = (float) jsonObject.getDouble("ratio");
