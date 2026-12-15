@@ -1,6 +1,5 @@
 package com.github.tvbox.osc.util;
 
-import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 
@@ -26,15 +25,15 @@ public class MD5 {
     private static final char hexDigits[] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
             'a', 'b', 'c', 'd', 'e', 'f'};
     /**
-     * 消息摘要.
+     * MessageDigest 不是线程安全的：update+digest 非原子，多线程共用一个静态实例会算出错误哈希
+     * （污染配置缓存文件名、jar 缓存键等）。每次调用新建实例，开销可忽略。
      */
-    private static MessageDigest sDigest;
-
-    static {
+    private static MessageDigest newDigest() {
         try {
-            MD5.sDigest = MessageDigest.getInstance("MD5");
+            return MessageDigest.getInstance("MD5");
         } catch (NoSuchAlgorithmException e) {
-            Log.e("获取MD5信息摘要失败", e.getMessage());
+            Log.e("获取MD5信息摘要失败", String.valueOf(e.getMessage()));
+            return null;
         }
     }
 
@@ -52,14 +51,18 @@ public class MD5 {
      * @return md5值
      */
     public static String encode(String res) {
+        if (res == null) return null;
         byte[] strTemp = res.getBytes();
         return encode(strTemp);
     }
 
     private static String encode(byte[] bytes) {
+        if (bytes == null) return null;
         try {
-            sDigest.update(bytes);
-            byte[] md = sDigest.digest();
+            MessageDigest digest = newDigest();
+            if (digest == null) return null;
+            digest.update(bytes);
+            byte[] md = digest.digest();
             int j = md.length;
             char str[] = new char[j * 2];
             int k = 0;
@@ -108,10 +111,11 @@ public class MD5 {
      * MD5加码 生成32位md5码
      */
     public static String string2MD5(String inStr) {
-        if (sDigest == null) {
+        MessageDigest digest = newDigest();
+        if (digest == null) {
             Log.e("MD5", "MD5信息摘要初始化失败");
             return null;
-        } else if (TextUtils.isEmpty(inStr)) {
+        } else if (inStr == null || inStr.isEmpty()) {
             Log.e("MD5", "参数strSource不能为空");
             return null;
         }
@@ -120,7 +124,7 @@ public class MD5 {
 
         for (int i = 0; i < charArray.length; i++)
             byteArray[i] = (byte) charArray[i];
-        byte[] md5Bytes = sDigest.digest(byteArray);
+        byte[] md5Bytes = digest.digest(byteArray);
         StringBuilder hexValue = new StringBuilder();
         for (byte md5Byte : md5Bytes) {
             int val = ((int) md5Byte) & 0xff;
@@ -139,15 +143,16 @@ public class MD5 {
      * @return 加密后的字符串，不支持此类字符集合返回null
      */
     public static String encrypt(final String strSource) {
-        if (sDigest == null) {
+        MessageDigest digest = newDigest();
+        if (digest == null) {
             Log.e("MD5", "MD5信息摘要初始化失败");
             return null;
-        } else if (TextUtils.isEmpty(strSource)) {
+        } else if (strSource == null || strSource.isEmpty()) {
             Log.e("MD5", "参数strSource不能为空");
             return null;
         }
         try {
-            byte[] md5Bytes = sDigest.digest(strSource
+            byte[] md5Bytes = digest.digest(strSource
                     .getBytes("utf-8"));
             byte[] encryptBytes = Base64.encode(md5Bytes, Base64.DEFAULT);
             String strEncrypt = new String(encryptBytes, "utf-8");

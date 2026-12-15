@@ -433,6 +433,8 @@ public class ApiConfig {
     private void parseJson(String apiUrl, String jsonStr) {
 //        pyLoader.setConfig(jsonStr);
         JsonObject infoJson = new Gson().fromJson(jsonStr, JsonObject.class);
+        // 配置顶层为 null/空时按空配置处理，不让整份解析在这里空指针中断
+        if (infoJson == null) infoJson = new JsonObject();
         configRevision = MD5.encode(jsonStr);
         sourceBeanList.clear();
         mHomeSource = null;
@@ -443,7 +445,9 @@ public class ApiConfig {
         // wallpaper
         wallpaper = DefaultConfig.safeJsonString(infoJson, "wallpaper", "");
         // 直播播放请求头
-        livePlayHeaders = infoJson.getAsJsonArray("livePlayHeaders");
+        // 类型不是数组时按无直播请求头处理，不能拖垮整份配置（与 sites/parses 的防护一致）
+        livePlayHeaders = infoJson.has("livePlayHeaders") && infoJson.get("livePlayHeaders").isJsonArray()
+                ? infoJson.getAsJsonArray("livePlayHeaders") : new JsonArray();
         // 远端站点源
         SourceBean firstSite = null;
         SourceBean defaultMovieSite = null;
@@ -839,6 +843,9 @@ public class ApiConfig {
     }
 
     public void setSourceBean(SourceBean sourceBean) {
+        // 全隐藏/可见站全被过滤时 firstSite 为 null：保留空 home（getHomeSourceBean 有 emptyHome 兜底），
+        // 不能在这里 getKey() 空指针中断整份配置解析
+        if (sourceBean == null) return;
         this.mHomeSource = sourceBean;
         Hawk.put(HawkConfig.HOME_API, sourceBean.getKey());
     }

@@ -1027,6 +1027,7 @@ public class PlayFragment extends BaseLazyFragment {
                         mVideoView.start();
                         mController.resetSpeed();
                         // 起播看门狗：一直缓冲却不报错时（Exo 常见）按失败处理，进入换线 / 换源
+                        startWatchdogTimeouts = 0;
                         mHandler.removeMessages(MSG_START_WATCHDOG);
                         mHandler.sendEmptyMessageDelayed(MSG_START_WATCHDOG, START_WATCHDOG_MS);
                         // 黑屏周期检测从起播就武装，不依赖 playStarted 回调是否到达
@@ -1575,6 +1576,10 @@ public class PlayFragment extends BaseLazyFragment {
     private long downgradeAtMs = 0;
     private long downgradePosition = 0;
     private int stablePersistTries = 0;
+    /** 本次降级是否允许写全局默认：起播超时多半是网络慢而非内核不兼容，只在本会话生效 */
+    private boolean downgradePersistEligible = true;
+    /** 当前起播已超时的次数：第一次先同内核宽限一轮，第二次才降级 */
+    private int startWatchdogTimeouts = 0;
 
     /**
      * 使用播放器当前实例的真实运行状态判断是否仍在播放。
@@ -1795,6 +1800,10 @@ public class PlayFragment extends BaseLazyFragment {
     }
 
     private boolean tryCompatDowngrade(String reason) {
+        return tryCompatDowngrade(reason, true);
+    }
+
+    private boolean tryCompatDowngrade(String reason, boolean persistEligible) {
         if (mVodPlayerCfg == null || currentPlayUrl == null || extPlay || !isAdded()) return false;
         PlaybackCompatProfile.Mode cur = currentCompatMode();
         triedCompatModes.add(cur.key());
@@ -1812,6 +1821,7 @@ public class PlayFragment extends BaseLazyFragment {
             }
             triedCompatModes.add(next.key());
             compatDowngraded = true;
+            downgradePersistEligible = persistEligible;
             downgradeAtMs = SystemClock.elapsedRealtime();
             downgradePosition = mVideoView != null ? mVideoView.getCurrentPosition() : 0;
             stablePersistTries = 0;
@@ -1843,6 +1853,11 @@ public class PlayFragment extends BaseLazyFragment {
      */
     private void onStablePlayReached() {
         if (!compatDowngraded || mVodPlayerCfg == null) return;
+        if (!downgradePersistEligible) {
+            // 起播超时触发的降级：稳定播放只证明网络恢复了，不能把这一档写成本机默认污染整机
+            compatDowngraded = false;
+            return;
+        }
         boolean playing = mVideoView != null && mVideoView.isPlaying();
         long now = SystemClock.elapsedRealtime();
         long position = mVideoView != null ? mVideoView.getCurrentPosition() : 0;
@@ -1927,7 +1942,14 @@ public class PlayFragment extends BaseLazyFragment {
             }
             return;
         }
-        if (tryCompatDowngrade("起播超时")) {
+        if (startWatchdogTimeouts == 0) {
+            // 8 秒未就绪先按网络慢处理：同内核再宽限一轮，避免慢源被误判成内核不兼容逐档降级
+            startWatchdogTimeouts = 1;
+            LOG.i("起播超时，先同内核宽限一轮再判定");
+            mHandler.sendEmptyMessageDelayed(MSG_START_WATCHDOG, START_WATCHDOG_MS);
+            return;
+        }
+        if (tryCompatDowngrade("起播超时", false)) {
             return;
         }
         // 所有本地兼容档位均已试过：跳过同地址重试，直接进入换线/换源

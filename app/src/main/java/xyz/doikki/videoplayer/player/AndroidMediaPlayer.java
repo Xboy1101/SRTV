@@ -92,27 +92,27 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
     @Override
     public void start() {
         try {
-            mMediaPlayer.start();
+            if (mMediaPlayer != null) mMediaPlayer.start();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void pause() {
         try {
-            mMediaPlayer.pause();
+            if (mMediaPlayer != null) mMediaPlayer.pause();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void stop() {
         try {
-            mMediaPlayer.stop();
+            if (mMediaPlayer != null) mMediaPlayer.stop();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -127,10 +127,19 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         }
     }
 
+    /** release/reset 是主动拆解，不是播放失败：stop 在 Preparing/Idle 等状态抛的异常不能伪造 onError，
+     *  否则加载中切集/换台/退出会误触发上层降级或换线。 */
+    private void stopQuietly() {
+        try {
+            if (mMediaPlayer != null) mMediaPlayer.stop();
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public void reset() {
         if (mMediaPlayer == null) return;
-        stop();
+        stopQuietly();
         mMediaPlayer.reset();
         mMediaPlayer.setSurface(null);
         mMediaPlayer.setDisplay(null);
@@ -166,7 +175,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         mMediaPlayer.setOnBufferingUpdateListener(null);
         mMediaPlayer.setOnPreparedListener(null);
         mMediaPlayer.setOnVideoSizeChangedListener(null);
-        stop();
+        stopQuietly();
         final MediaPlayer mediaPlayer = mMediaPlayer;
         mMediaPlayer = null;
         new Thread() {

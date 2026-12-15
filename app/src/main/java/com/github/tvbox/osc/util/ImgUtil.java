@@ -196,6 +196,7 @@ public class ImgUtil {
 
     /** 把带 @Referer= / @User-Agent= / @Headers= 等后缀的图片地址转换成 Glide 可用的 GlideUrl */
     public static Object getUrl(String url) {
+        if (url == null) return null;
         if (url.startsWith("data:")) return url;
         url = DefaultConfig.checkReplaceProxy(url);
 
@@ -214,7 +215,8 @@ public class ImgUtil {
             header = suffixValue(url, "@Headers=");
             try {
                 header = URLDecoder.decode(header, "UTF-8");
-            } catch (UnsupportedEncodingException e) {
+            } catch (UnsupportedEncodingException | IllegalArgumentException e) {
+                // 畸形 % 转义同样是站点不可信数据，解码失败就按原文继续，后面 JSON 解析再兜底
                 e.printStackTrace();
             }
         }
@@ -233,14 +235,25 @@ public class ImgUtil {
             builder.addHeader(HttpHeaders.AUTHORIZATION, authInfo.auth);
         }*/
 
+        boolean headerApplied = false;
         if (!TextUtils.isEmpty(header)) {
-            JsonObject jsonInfo = GSON.fromJson(header, JsonObject.class);
-            for (String key: jsonInfo.keySet()) {
-                String val = jsonInfo.get(key)
-                    .getAsString();
-                builder.addHeader(key, val);
+            // @Headers 是站点返回的不可信数据：畸形 JSON / null / 嵌套对象不能让海报绑定崩溃，
+            // 解析失败就丢弃这组自定义头，回退到下面的 Cookie/UA/Referer 默认头
+            try {
+                JsonObject jsonInfo = GSON.fromJson(header, JsonObject.class);
+                if (jsonInfo != null) {
+                    for (String key : jsonInfo.keySet()) {
+                        if (jsonInfo.get(key).isJsonPrimitive()) {
+                            builder.addHeader(key, jsonInfo.get(key).getAsString());
+                        }
+                    }
+                    headerApplied = true;
+                }
+            } catch (RuntimeException e) {
+                e.printStackTrace();
             }
-        } else {
+        }
+        if (!headerApplied) {
             if (!TextUtils.isEmpty(cookie)) {
                 builder.addHeader(HttpHeaders.COOKIE, cookie);
             }
