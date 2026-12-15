@@ -10,13 +10,14 @@
 #   1. 构建 normal + python 两个变体（正式签名）
 #   2. 归档到 release/ 和 im/deliverables/
 #   3. 上传到自建服务器（地址见 deploy.env，不在仓库里）
-#   4. 重建 update.json（应用内更新用；apkUrl 指向上游 Release 资产）
+#   4. 重建 update.json（应用内更新用；GitHub 为兜底，若配置 GITEE_RELEASE_BASE_URL 则优先 Gitee 镜像）
 #   5. 更新下载页 index.html（版本/大小/SHA-256/更新记录）
 #   6. git 提交并推送到 origin（上游 starriver-tv 的 main）
 #   7. 建上游 GitHub Release 并上传两个 APK + update.json（清单资产）
-#   8. 同步 Gitee 镜像仓库（update.json + 同 tag Release + 两个 APK；国内下载加速，
-#      令牌读环境变量 GITEE_TOKEN，没设或失败只警告不阻断）
-#   9. 校验所有对外地址
+#   8. 镜像代码到 Gitee（main + tags，失败只警告；补推用 scripts/mirror-gitee.sh）
+#   9. 同步 Gitee Release 附件（同 tag Release + 两个 APK；代码镜像未成功时另同步
+#      update.json 到 Gitee main；令牌读环境变量 GITEE_TOKEN，没设或失败只警告不阻断）
+#  10. 校验所有对外地址
 #
 # 依赖：gradle/jdk/sdk 走 .buildenv；GitHub token 从 ~/.git-credentials 或
 #       GITHUB_TOKEN 环境变量读取（不写进仓库），且须有 Xboy1101/starriver-tv 的 Release 写权限
@@ -34,28 +35,28 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 # 仓库是公开的，写死等于公开自己的发版基础设施。优先级：环境变量 > deploy.env
 DEPLOY_ENV="${DEPLOY_ENV:-$REPO/deploy.env}"
 if [ -f "$DEPLOY_ENV" ]; then
-  # 先保存环境变量里已有的值：deploy.env 里同名项不能覆盖环境变量（优先级见上）
-  _env_saved=""
-  for _v in DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_KEY DEPLOY_APK_DIR \
-            DEPLOY_UPDATE_SCRIPT PUBLIC_BASE DELIVER_DIR APK_INDEX_HTML \
-            BUILD_JAVA_HOME BUILD_ANDROID_HOME BUILD_GRADLE_USER_HOME \
-            GRADLE_BIN GH_REPO GITEE_REPO; do
-    if [ -n "${!_v:-}" ]; then
-      _env_saved="$_env_saved
-$_v=${!_v}"
-    fi
+  # 保存调用方显式传入的环境变量；deploy.env 只补缺省值，不能覆盖 CI/命令行注入值。
+  declare -A _PRESET_DEPLOY_ENV=()
+  _DEPLOY_ENV_KEYS=(
+    DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_KEY DEPLOY_APK_DIR DEPLOY_UPDATE_SCRIPT
+    PUBLIC_BASE DELIVER_DIR APK_INDEX_HTML BUILD_JAVA_HOME BUILD_ANDROID_HOME
+    BUILD_GRADLE_USER_HOME GRADLE_BIN KNOWN_HOSTS_FILE GITHUB_TOKEN GITEE_RELEASE_BASE_URL GH_REPO
+    GITEE_REPO GITEE_REMOTE SYNC_GITEE GITEE_TOKEN
+  )
+  for _key in "${_DEPLOY_ENV_KEYS[@]}"; do
+    if [[ ${!_key+x} ]]; then _PRESET_DEPLOY_ENV["$_key"]="${!_key}"; fi
   done
   set -a
   # shellcheck disable=SC1090
   . "$DEPLOY_ENV"
   set +a
-  # 恢复环境变量原值（值里可能有空格/等号，按行拆第一处等号）
-  while IFS='=' read -r _k _val; do
-    [ -n "$_k" ] && export "$_k=$_val"
-  done <<EOF
-$_env_saved
-EOF
-  unset _env_saved _v _k _val
+  for _key in "${_DEPLOY_ENV_KEYS[@]}"; do
+    if [[ ${_PRESET_DEPLOY_ENV[$_key]+x} ]]; then
+      printf -v "$_key" '%s' "${_PRESET_DEPLOY_ENV[$_key]}"
+      export "$_key"
+    fi
+  done
+  unset _PRESET_DEPLOY_ENV _DEPLOY_ENV_KEYS _key
 fi
 
 require_cfg() {  # require_cfg 变量名 说明
@@ -73,10 +74,6 @@ require_cfg DEPLOY_APK_DIR     '服务器上的 APK 目录'
 require_cfg PUBLIC_BASE        '对外下载页根地址'
 require_cfg DELIVER_DIR        'APK 归档目录'
 require_cfg APK_INDEX_HTML     '下载页源文件'
-require_cfg BUILD_JAVA_HOME    'JDK 路径'
-require_cfg BUILD_ANDROID_HOME 'Android SDK 路径'
-require_cfg BUILD_GRADLE_USER_HOME 'Gradle 用户目录'
-require_cfg GRADLE_BIN         'gradle 可执行文件'
 
 SERVER="${DEPLOY_USER:-root}@$DEPLOY_HOST"
 SSH_PORT="${DEPLOY_PORT:-22}"
@@ -88,11 +85,11 @@ GH_REPO="${GH_REPO:-Xboy1101/starriver-tv}"
 DELIVER="$DELIVER_DIR"
 
 BUILD_ENV=(
-  "JAVA_HOME=$BUILD_JAVA_HOME"
-  "ANDROID_HOME=$BUILD_ANDROID_HOME"
-  "GRADLE_USER_HOME=$BUILD_GRADLE_USER_HOME"
+  "JAVA_HOME=${BUILD_JAVA_HOME:-}"
+  "ANDROID_HOME=${BUILD_ANDROID_HOME:-}"
+  "GRADLE_USER_HOME=${BUILD_GRADLE_USER_HOME:-}"
 )
-GRADLE="$GRADLE_BIN"
+GRADLE="${GRADLE_BIN:-}"
 
 say()  { printf "\n\033[1;34m==> %s\033[0m\n" "$*"; }
 ok()   { printf "    \033[32m✓\033[0m %s\n" "$*"; }
@@ -140,6 +137,10 @@ fi
 
 # ---------------------------------------------------------------- 1. 构建
 if [ "$SKIP_BUILD" = "0" ]; then
+  require_cfg BUILD_JAVA_HOME 'JDK 路径'
+  require_cfg BUILD_ANDROID_HOME 'Android SDK 路径'
+  require_cfg BUILD_GRADLE_USER_HOME 'Gradle 用户目录'
+  require_cfg GRADLE_BIN 'gradle 可执行文件'
   say "构建两个变体（正式签名）"
   # 签名凭据不写死在本脚本里：仓库是公开的。优先级 环境变量 > keystore/signing.env
   # （后者被 .gitignore 的 /keystore/ 忽略，绝不入库）
@@ -178,6 +179,21 @@ SHA_NORMAL=$(sha256sum "$NORMAL" | cut -d' ' -f1)
 SHA_PYTHON=$(sha256sum "$PYTHON" | cut -d' ' -f1)
 SIZE_NORMAL=$(stat -c %s "$NORMAL")
 
+# 配置 Gitee 主源时，必须在发布流程开始前确认同 tag、同文件名的 Release 附件已上传。
+# 否则不能先推 update.json 再发现客户端下载地址是 404。
+if [ -n "${GITEE_RELEASE_BASE_URL:-}" ]; then
+  case "$GITEE_RELEASE_BASE_URL" in
+    https://gitee.com/*/releases/download|https://gitee.com/*/releases/download/) ;;
+    *) die "GITEE_RELEASE_BASE_URL 必须是 HTTPS Gitee Release 下载前缀，且以 /releases/download 结束" ;;
+  esac
+  GITEE_BASE="${GITEE_RELEASE_BASE_URL%/}/v$VERSION"
+  for name in "$(basename "$NORMAL")" "$(basename "$PYTHON")"; do
+    u="$GITEE_BASE/$name"
+    code=$(curl -sS -o /dev/null -I -L --max-time 60 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
+    [ "$code" = "200" ] && ok "$code  $u" || die "$code  $u（请先上传同 tag 的 Gitee Release 附件）"
+  done
+fi
+
 # ---------------------------------------------------------------- 2. 上传服务器
 say "上传到自建服务器"
 # SSH 主机指纹必须在 known_hosts 中预先核验；禁用校验会允许中间人替换上传的 APK/清单。
@@ -187,26 +203,30 @@ KNOWN_HOSTS_FILE="${KNOWN_HOSTS_FILE:-$HOME/.ssh/known_hosts}"
 SSH_OPTS=(-i "$SSH_KEY" -P "$SSH_PORT" -o BatchMode=yes -o UserKnownHostsFile="$KNOWN_HOSTS_FILE")
 SSH_CMD=(ssh -i "$SSH_KEY" -p "$SSH_PORT" -o BatchMode=yes -o UserKnownHostsFile="$KNOWN_HOSTS_FILE" "$SERVER")
 scp "${SSH_OPTS[@]}" "$NORMAL" "$PYTHON" "$SERVER:$APK_DIR/" >/dev/null
-"${SSH_CMD[@]}" "cd $APK_DIR && chown www:www * && chmod a+r *" >/dev/null
+# 只修改本次上传的 APK，绝不对整个目录使用通配符 chown/chmod。
+REMOTE_NORMAL_PATH=$(printf '%q' "$APK_DIR/$(basename "$NORMAL")")
+REMOTE_PYTHON_PATH=$(printf '%q' "$APK_DIR/$(basename "$PYTHON")")
+"${SSH_CMD[@]}" "chown www:www -- $REMOTE_NORMAL_PATH $REMOTE_PYTHON_PATH && chmod a+r -- $REMOTE_NORMAL_PATH $REMOTE_PYTHON_PATH" >/dev/null
 ok "两个 APK 已上传"
 
 say "重建 update.json（应用内更新清单）"
 # Base64 后再进入远端 shell，发布说明中的单引号/换行/命令符不会变成 shell 代码。
 NOTE_B64=$(printf '%s' "$NOTE" | base64 | tr -d '\r\n')
-"${SSH_CMD[@]}" "python3 $UPDATE_SCRIPT \"\$(printf '%s' '$NOTE_B64' | base64 -d)\" --code $CODE" > /tmp/release-update.json
+REMOTE_UPDATE_SCRIPT=$(printf '%q' "$UPDATE_SCRIPT")
+"${SSH_CMD[@]}" "python3 $REMOTE_UPDATE_SCRIPT \"\$(printf '%s' '$NOTE_B64' | base64 -d)\" --code $CODE" > /tmp/release-update.json
 grep -q "\"versionCode\": $CODE" /tmp/release-update.json || die "update.json 生成异常"
 ok "update.json 已更新（versionCode $CODE）"
 
-# 仓库根目录的 update.json：APK 指向 GitHub Release 资产（HTTPS）。
-# 主渠道 jsDelivr 读它（cdn.jsdelivr.net/gh/<repo>@main/update.json），
-# 兜底渠道读 Release 的 latest/download/update.json（同一个文件，作为资产上传）。
-# 自建服务器那份仍在（内网/离线可用），应用只查两条 HTTPS 渠道。
+# 仓库根目录的 update.json：GitHub Release 作为兜底；可用 GITEE_RELEASE_BASE_URL 配置 Gitee Release 镜像。
+# GITEE_RELEASE_BASE_URL 只填到 /releases/download，不带 tag 与文件名；本脚本自动追加 /v<版本>/<APK 文件名>。
+# 主渠道 jsDelivr 读取该清单，GitHub Release 的 update.json 是清单自身的兜底地址。
 say "生成仓库根 update.json（HTTPS 渠道用）"
 python3 - "$NORMAL" "$PYTHON" "$CODE" "$VERSION" "$NOTE" "$GH_REPO" > update.json <<'PYJSON'
 import hashlib, json, os, sys
 
 normal, python_apk, code, version, note, repo = sys.argv[1:7]
 base = "https://github.com/%s/releases/download/v%s/" % (repo, version)
+gitee_base = os.environ.get("GITEE_RELEASE_BASE_URL", "").strip().rstrip("/")
 
 
 def sha(p):
@@ -217,9 +237,20 @@ def sha(p):
     return h.hexdigest()
 
 
+def asset(path):
+    filename = os.path.basename(path)
+    github_url = base + filename
+    item = {"url": github_url, "sha256": sha(path)}
+    if gitee_base:
+        # 配置 Gitee 后将其作为主源，GitHub 作为备用；客户端对所有来源校验同一个 SHA-256。
+        item["url"] = gitee_base + "/v%s/%s" % (version, filename)
+        item["mirrors"] = [github_url]
+    return item
+
+
 apks = {
-    "universalGenericNormal": {"url": base + os.path.basename(normal), "sha256": sha(normal)},
-    "universalGenericPython": {"url": base + os.path.basename(python_apk), "sha256": sha(python_apk)},
+    "universalGenericNormal": asset(normal),
+    "universalGenericPython": asset(python_apk),
 }
 info = {
     "versionCode": int(code),
@@ -237,11 +268,11 @@ ok "仓库根 update.json 已生成（versionCode $CODE）"
 
 # ---------------------------------------------------------------- 3. 下载页
 say "更新下载页"
-python3 - "$VERSION" "$SIZE_NORMAL" "$SHA_NORMAL" "$NOTE" "$CODE" <<'PY'
+python3 - "$VERSION" "$SIZE_NORMAL" "$SHA_NORMAL" "$NOTE" "$CODE" "$APK_INDEX_HTML" <<'PY'
 import html, re, sys
 version, size, sha, note, code = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 safe_note = html.escape(note, quote=True)
-p = "/vol2/@apphome/fn-deepseek-harness/im/interfaces/apk_index.html"
+p = sys.argv[6]
 s = open(p, encoding="utf-8").read()
 prev = re.search(r"StarRiverTV-v(\d+\.\d+\.\d+)-release-universal\.apk", s)
 if prev and prev.group(1) != version:
@@ -408,9 +439,38 @@ else
   warn "跳过 GitHub Release（无 token）"
 fi
 
-# ---------------------------------------------------------------- 5b. Gitee 镜像
+# ---------------------------------------------------------------- 5.5 镜像代码到 Gitee
+# 注意：这一步镜像的是**源码与 tag**，与上面 GITEE_RELEASE_BASE_URL 的 APK 附件下载无关。
+# GitHub 是权威源（jsDelivr 清单与 Release 资产都指向它），Gitee 代码镜像失败不阻断发版。
+GITEE_OK=0
+GITEE_REMOTE="${GITEE_REMOTE:-gitee}"
+if [ "${SYNC_GITEE:-1}" = 1 ] && git remote get-url "$GITEE_REMOTE" >/dev/null 2>&1; then
+  say "镜像代码到 Gitee"
+  # Release 的 tag 是 GitHub API 在远端建的，先取回本地才能一起镜像
+  git fetch -q origin --tags 2>/dev/null || true
+  gitee_log=$(mktemp)
+  for attempt in 1 2 3; do
+    if git push "$GITEE_REMOTE" main --tags >"$gitee_log" 2>&1; then GITEE_OK=1; break; fi
+    if git -c http.version=HTTP/1.1 push "$GITEE_REMOTE" main --tags >"$gitee_log" 2>&1; then GITEE_OK=1; break; fi
+    [ "$attempt" -lt 3 ] && sleep 5
+  done
+  if [ "$GITEE_OK" = 1 ]; then
+    ok "已镜像 Gitee（main + tags）"
+  else
+    warn "Gitee 代码镜像失败（不影响本次发版，GitHub 已推送）："
+    tail -4 "$gitee_log" | sed 's/^/    /'
+    warn "修好后补推：./scripts/mirror-gitee.sh"
+  fi
+  rm -f "$gitee_log"
+elif [ "${SYNC_GITEE:-1}" != 1 ]; then
+  warn "SYNC_GITEE=0，本次跳过 Gitee 代码镜像"
+else
+  warn "未配置远程 $GITEE_REMOTE，跳过 Gitee 代码镜像（见 scripts/mirror-gitee.sh）"
+fi
+
+# ---------------------------------------------------------------- 5.6 Gitee Release 附件同步
 # 同步 update.json 到 Gitee 镜像仓库 main，并建同 tag Release 传两个 APK，
-# App 下载候选里 Gitee 排第一（国内直连，见 UpdateMirrors）。
+# App 下载候选含 Gitee 源（国内直连，顺序见 UpdateMirrors）。
 # 令牌只从环境变量 GITEE_TOKEN 读（不进仓库、不进 deploy.env，须有 projects 权限）；
 # 没设或任何一步失败都只警告不阻断：GitHub 主渠道已完成，Gitee 滞后/缺失时
 # App 对 Gitee 地址拿到 404 会自动切 GitHub 直连/加速镜像。
@@ -420,7 +480,7 @@ if [ -z "${GITEE_TOKEN:-}" ]; then
 elif [ "${RELEASED:-0}" != 1 ]; then
   warn "GitHub Release 未完成，跳过 Gitee 同步"
 else
-  GITEE_REPO="${GITEE_REPO:-xboy1101/starriver-tv}" \
+  GITEE_REPO="${GITEE_REPO:-xboy1101/starriver-tv}" GITEE_CODE_MIRRORED="${GITEE_OK:-0}" \
   python3 - "$VERSION" "$NOTE" "$NORMAL" "$PYTHON" "$REPO/update.json" <<'PY' \
     || warn "Gitee 同步失败（不阻断发布；可稍后手工同步 update.json 与 Release 附件）"
 import base64, json, os, sys, urllib.error, urllib.parse, urllib.request, uuid
@@ -444,20 +504,23 @@ def call(method, path, form=None, timeout=120):
 
 
 # 1. update.json 同步到 main（App 的 Gitee 清单兜底渠道读 raw/main/update.json）
-content_b64 = base64.b64encode(open(manifest, "rb").read()).decode()
-status, cur = call("GET", "/contents/update.json?ref=main")
-if status == 200 and cur.get("sha"):
-    status, _ = call("PUT", "/contents/update.json", {
-        "content": content_b64, "sha": cur["sha"], "branch": "main",
-        "message": "update.json v%s (mirror from GitHub)" % version})
+if os.environ.get("GITEE_CODE_MIRRORED") == "1":
+    print("    Gitee 代码镜像已推送 main，update.json 随代码到达，跳过 API 同步（避免在 Gitee main 上产生分叉提交）")
 else:
-    status, _ = call("POST", "/contents/update.json", {
-        "content": content_b64, "branch": "main",
-        "message": "update.json v%s (mirror from GitHub)" % version})
-if status not in (200, 201):
-    print("    Gitee update.json 同步失败 HTTP", status)
-    sys.exit(1)
-print("    Gitee update.json 已同步（v%s）" % version)
+    content_b64 = base64.b64encode(open(manifest, "rb").read()).decode()
+    status, cur = call("GET", "/contents/update.json?ref=main")
+    if status == 200 and cur.get("sha"):
+        status, _ = call("PUT", "/contents/update.json", {
+            "content": content_b64, "sha": cur["sha"], "branch": "main",
+            "message": "update.json v%s (mirror from GitHub)" % version})
+    else:
+        status, _ = call("POST", "/contents/update.json", {
+            "content": content_b64, "branch": "main",
+            "message": "update.json v%s (mirror from GitHub)" % version})
+    if status not in (200, 201):
+        print("    Gitee update.json 同步失败 HTTP", status)
+        sys.exit(1)
+    print("    Gitee update.json 已同步（v%s）" % version)
 
 # 2. 同 tag Release（已存在则复用，只补缺失附件）
 tag = "v" + version
@@ -541,5 +604,6 @@ printf "\n\033[1;32m发布完成：v%s（versionCode %s）\033[0m\n" "$VERSION" 
 printf "  下载页   %s/\n" "$PUBLIC"
 printf "  Release  https://github.com/%s/releases/tag/v%s\n" "$GH_REPO" "$VERSION"
 printf "  清单     https://cdn.jsdelivr.net/gh/%s@main/update.json\n" "$GH_REPO"
+[ "${GITEE_OK:-0}" = 1 ] && printf "  代码镜像 %s\n" "$(git remote get-url "$GITEE_REMOTE" 2>/dev/null || echo '(未配置)')"
 printf "  标准版   %s  %s 字节  %s\n" "$NORMAL" "$SIZE_NORMAL" "${SHA_NORMAL:0:16}…"
 printf "  Python版 %s  %s\n" "$PYTHON" "${SHA_PYTHON:0:16}…"

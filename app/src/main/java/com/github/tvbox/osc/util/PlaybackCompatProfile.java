@@ -107,9 +107,9 @@ public final class PlaybackCompatProfile {
         return pt + ":" + normalizeRenderType(renderType) + ":" + ext + ":" + ijk;
     }
 
-    /** 将历史失效值（阿里=3）和未知值收敛为当前实际可用内核（IJK=1 与外部播放器 10/11/12 保留） */
+    /** 将历史失效值（阿里=3）和未知值收敛为当前实际可用内核（IJK=1 与外部播放器 10/11/12/13 保留） */
     public static int normalizePlayerType(int playerType) {
-        if (playerType >= 10 && playerType <= 12) return playerType;
+        if (playerType >= 10 && playerType <= 13) return playerType;
         if (playerType == PLAYER_IJK) return PLAYER_IJK;
         if (playerType == PLAYER_SYSTEM || playerType == PLAYER_EXO_HW || playerType == PLAYER_EXO_SW) {
             return playerType;
@@ -121,7 +121,7 @@ public final class PlaybackCompatProfile {
         return renderType == RENDER_TEXTURE ? RENDER_TEXTURE : RENDER_SURFACE;
     }
 
-    /** 是否属于内置播放器（非外部调用的 MX / Reex / Kodi） */
+    /** 是否属于内置播放器（非外部调用的 MX / Reex / Kodi / VLC） */
     public static boolean isBuiltInPlayer(int playerType) {
         return playerType < 10;
     }
@@ -132,10 +132,16 @@ public final class PlaybackCompatProfile {
      * <p>网络 IO / HTTP 错误码在 2000-2999 段，属于片源问题，不应触发内核降级。
      */
     public static boolean isCompatibilityError(int errorCode, String errorMessage) {
-        // Media3 Parsing(3001-3004), Decoder(4001-4005), AudioTrack(5001-5002)
-        if ((errorCode >= 3001 && errorCode <= 3004)
-                || (errorCode >= 4001 && errorCode <= 4999)
-                || (errorCode >= 5001 && errorCode <= 5999)) {
+        // Parsing(3001-3004) 属于容器/清单/片源问题，不是硬解兼容问题：
+        // 特别是 3003 应先走 Exo progressive 重试，不能被提前分流到内核降级。
+        // Decoder(4001-4999)、AudioTrack(5001-5999)、Frame processing(7000-7099)
+        // 则有明确的设备解码/渲染兼容含义。
+        if (errorCode >= 3001 && errorCode <= 3004) {
+            return false;
+        }
+        if ((errorCode >= 4001 && errorCode <= 4999)
+                || (errorCode >= 5001 && errorCode <= 5999)
+                || (errorCode >= 7000 && errorCode <= 7099)) {
             return true;
         }
         if (errorCode >= 2000 && errorCode <= 2999) {
@@ -203,7 +209,15 @@ public final class PlaybackCompatProfile {
         int pt = normalizePlayerType(mode.playerType);
         int rt = normalizeRenderType(mode.renderType);
         String pName;
-        if (pt == PLAYER_SYSTEM) {
+        if (pt == 10) {
+            pName = "MX";
+        } else if (pt == 11) {
+            pName = "Reex";
+        } else if (pt == 12) {
+            pName = "Kodi";
+        } else if (pt == 13) {
+            pName = "VLC";
+        } else if (pt == PLAYER_SYSTEM) {
             pName = "系统播放器";
         } else if (pt == PLAYER_IJK) {
             pName = "IJK" + (mode.ijkCodec != null && !mode.ijkCodec.isEmpty() ? mode.ijkCodec : "");

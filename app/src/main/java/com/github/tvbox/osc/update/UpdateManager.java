@@ -177,6 +177,9 @@ public final class UpdateManager {
             return;
         }
 
+        final long[] lastSampleAt = {0L};
+        final long[] lastSampleBytes = {0L};
+        final double[] speedBytesPerSecond = {0.0d};
         final UpdateDownloader.DownloadHandle handle = UpdateDownloader.download(activity, info,
                 new UpdateDownloader.Callback() {
                     @Override
@@ -184,8 +187,29 @@ public final class UpdateManager {
                         try {
                             if (!progress.isShowing()) return;
                             if (percent >= 0) progress.setProgress(percent);
-                            progress.setMessage(activity.getString(R.string.update_downloading_progress,
-                                    sizeText(downloadedBytes), sizeText(totalBytes)));
+                            long now = System.currentTimeMillis();
+                            if (lastSampleAt[0] > 0L && now > lastSampleAt[0]) {
+                                long elapsed = now - lastSampleAt[0];
+                                long received = downloadedBytes - lastSampleBytes[0];
+                                if (received >= 0L && elapsed >= 500L) {
+                                    speedBytesPerSecond[0] = received * 1000.0d / elapsed;
+                                    lastSampleAt[0] = now;
+                                    lastSampleBytes[0] = downloadedBytes;
+                                }
+                            } else {
+                                lastSampleAt[0] = now;
+                                lastSampleBytes[0] = downloadedBytes;
+                            }
+                            String detail = activity.getString(R.string.update_downloading_progress,
+                                    sizeText(downloadedBytes), sizeText(totalBytes));
+                            String speed = speedBytesPerSecond[0] > 0.0d
+                                    ? String.format(Locale.US, "\n速度：%.2f MB/s", speedBytesPerSecond[0] / 1048576.0d)
+                                    : "\n正在测速…";
+                            if (totalBytes > downloadedBytes && speedBytesPerSecond[0] > 0.0d) {
+                                long seconds = (long) Math.ceil((totalBytes - downloadedBytes) / speedBytesPerSecond[0]);
+                                speed += " · 剩余 " + durationText(seconds);
+                            }
+                            progress.setMessage(detail + speed);
                         } catch (Throwable ignored) {
                             // Activity 销毁中途的进度回调不抛错，下载线程的取消/完成路径会收尾
                         }
@@ -313,13 +337,28 @@ public final class UpdateManager {
 
     /** 下载进度里的体积显示：1.2 MB / 42.1 MB */
     private static String sizeText(long bytes) {
-        if (bytes <= 0) return "0.0 MB";
+        if (bytes < 0) return "未知大小";
         return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
     }
 
-    /** 兜底：用浏览器打开安装包地址；GitHub 地址优先走检查时连通的加速源 */
+    private static String durationText(long seconds) {
+        if (seconds < 0) return "未知";
+        long minutes = seconds / 60L;
+        long remainingSeconds = seconds % 60L;
+        if (minutes >= 60L) {
+            return String.format(Locale.US, "%d:%02d:%02d", minutes / 60L, minutes % 60L, remainingSeconds);
+        }
+        return String.format(Locale.US, "%d:%02d", minutes, remainingSeconds);
+    }
+
+    /** 兜底：用浏览器打开配置的首选 APK 地址，Gitee/OSS 等完整 URL 不拼接代理前缀。 */
     private static void openInBrowser(Activity activity, UpdateInfo info) {
-        String url = UpdateMirrors.candidates(info.apkUrl).get(0) + info.apkUrl;
+        java.util.List<String> urls = UpdateMirrors.downloadCandidates(info.apkUrl, info.apkMirrors);
+        if (urls.isEmpty()) {
+            Toast.makeText(activity, R.string.update_failed, Toast.LENGTH_LONG).show();
+            return;
+        }
+        String url = urls.get(0);
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

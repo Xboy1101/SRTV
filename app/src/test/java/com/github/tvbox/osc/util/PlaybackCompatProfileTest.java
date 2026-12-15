@@ -25,15 +25,20 @@ public class PlaybackCompatProfileTest {
         // External players are preserved as-is
         assertEquals(10, PlaybackCompatProfile.normalizePlayerType(10));
         assertEquals(12, PlaybackCompatProfile.normalizePlayerType(12));
+        assertEquals(13, PlaybackCompatProfile.normalizePlayerType(13));
     }
 
     @Test
     public void isCompatibilityError_distinguishesDecoderVsNetworkErrors() {
-        // Decoder / audio track / container errors -> compatibility error
+        // Decoder / audio track / video frame processing errors -> compatibility error
         assertTrue(PlaybackCompatProfile.isCompatibilityError(4001, "Decoder init failed"));
         assertTrue(PlaybackCompatProfile.isCompatibilityError(4003, "Decoding failed"));
         assertTrue(PlaybackCompatProfile.isCompatibilityError(5001, "AudioTrack init failed"));
-        assertTrue(PlaybackCompatProfile.isCompatibilityError(3001, "Parsing container malformed"));
+        assertTrue(PlaybackCompatProfile.isCompatibilityError(7001, "Video frame processing failed"));
+        // Container/manifest parsing errors are source/container issues, not decoder issues.
+        assertFalse(PlaybackCompatProfile.isCompatibilityError(3001, "Parsing container malformed"));
+        assertFalse(PlaybackCompatProfile.isCompatibilityError(3003, "Unsupported container"));
+        assertFalse(PlaybackCompatProfile.isCompatibilityError(3003, "UnrecognizedInputFormatException"));
         assertTrue(PlaybackCompatProfile.isCompatibilityError(-1, "MediaCodecVideoRenderer error"));
         // 裸 "surface"/"codec" 不再算兼容信号，避免网络/解析错误误降级
         assertFalse(PlaybackCompatProfile.isCompatibilityError(0, "Surface abandoned"));
@@ -116,5 +121,6 @@ public class PlaybackCompatProfileTest {
     @Test
     public void nextFallback_doesNotTriggerForExternalPlayers() {
         assertNull(PlaybackCompatProfile.nextFallback(10, PlaybackCompatProfile.RENDER_SURFACE, new HashSet<>(), true));
+        assertNull(PlaybackCompatProfile.nextFallback(13, PlaybackCompatProfile.RENDER_SURFACE, new HashSet<>(), true));
     }
 }

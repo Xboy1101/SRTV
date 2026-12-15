@@ -33,6 +33,7 @@ import com.github.tvbox.osc.util.HawkConfig;
 import com.github.tvbox.osc.util.HawkUtils;
 import com.github.tvbox.osc.util.PlaybackCompatProfile;
 import com.github.tvbox.osc.util.PlayerHelper;
+import com.github.tvbox.osc.util.SocksProxyParser;
 import com.orhanobut.hawk.Hawk;
 
 import java.util.Locale;
@@ -60,13 +61,19 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     private volatile int errorCode = 0;
     private volatile String lastErrorMessage = "";
     private volatile boolean videoFrameRendered = false;
+    private boolean renderingStartNotified = false;
     private volatile boolean hasVideoTrack = false;
     private String path;
     private Map<String, String> headers;
+    /** SOCKS proxy is scoped to this player instance and its MediaSource only. */
+    private String socksProxyHost;
+    private int socksProxyPort;
     private long lastTotalRxBytes = 0;
     private long lastTimeStamp = 0;
 
     private int retriedTimes = 0;
+    /** 错误 MIME/无扩展名 URL 的渐进式解析回退单独计数，避免与 SOCKS 代理重试互相消耗次数。 */
+    private boolean progressiveRetryAttempted = false;
     /** 点播快速起播：缓冲 1 秒即开播（默认 2.5 秒）；直播保持默认，避免频繁卡顿 */
     private boolean fastStart = false;
     /** 兼容软解模式：优先使用内置 FFmpeg 扩展解码器，规避老芯片硬解花屏或黑屏 */
@@ -133,6 +140,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @SuppressLint("UnsafeOptInUsageError")
     @Override
     public void initPlayer() {
+        socksProxyHost = null;
+        socksProxyPort = 0;
         // 实例复用时先释放旧 player，factory/selector/loadControl 每次新建，
         // 避免上一条视频的轨道 override、禁用 renderer、旧配置残留到下一条
         if (mMediaPlayer != null) {
@@ -182,7 +191,6 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         setOptions();
 
         mMediaPlayer.addListener(this);
-        mMediaSourceHelper.clearSocksProxy();
         if (pendingPlayerView != null) {
             pendingPlayerView.setPlayer(mMediaPlayer);
         }
@@ -198,7 +206,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         this.headers = headers;
         boolean forceProgressive = forceProgressiveNext;
         forceProgressiveNext = false;
-        mMediaSource = mMediaSourceHelper.getMediaSource(path, headers, false, -1, forceProgressive);
+        mMediaSource = mMediaSourceHelper.getMediaSource(path, headers, false, -1, forceProgressive,
+                socksProxyHost, socksProxyPort);
         errorCode = -1;
         // 不要在这里清 retriedTimes：错误重试正是靠 setDataSource 重新起播，
         // 清零会让非兼容错误无限重试、永远不上抛。计数只在 reset()（新起播/重播）时清。
@@ -246,6 +255,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             mMediaPlayer.setPlaybackParameters(mSpeedPlaybackParameters);
         }
         videoFrameRendered = false;
+        renderingStartNotified = false;
         hasVideoTrack = false;
         trackOverrideAttempted = false;
         unsupportedTrackErrorFired = false;
@@ -260,12 +270,17 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void reset() {
         // 重播走同一实例 reset() + prepareAsync()：重试计数也要复位，否则重播后第一次出错就直接失败
         retriedTimes = 0;
+        progressiveRetryAttempted = false;
+        forceProgressiveNext = false;
+        socksProxyHost = null;
+        socksProxyPort = 0;
         if (mMediaPlayer != null) {
             mMediaPlayer.stop();
             mMediaPlayer.clearMediaItems();
             mMediaPlayer.setVideoSurface(null);
             mIsPreparing = false;
             videoFrameRendered = false;
+            renderingStartNotified = false;
             hasVideoTrack = false;
         }
     }
@@ -311,12 +326,17 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         path = null;
         headers = null;
         videoFrameRendered = false;
+        renderingStartNotified = false;
         hasVideoTrack = false;
         trackOverrideAttempted = false;
         unsupportedTrackErrorFired = false;
         forceProgressiveNext = false;
         errorCode = 0;
         lastErrorMessage = "";
+        progressiveRetryAttempted = false;
+        retriedTimes = 0;
+        socksProxyHost = null;
+        socksProxyPort = 0;
         lastTotalRxBytes = 0;
         lastTimeStamp = 0;
         mIsPreparing = false;
@@ -519,9 +539,18 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         return false;
     }
 
+    private void notifyRenderingStarted() {
+        if (renderingStartNotified || mPlayerEventListener == null) return;
+        renderingStartNotified = true;
+        mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
+    }
+
     @Override
     public void onRenderedFirstFrame() {
         videoFrameRendered = true;
+        // READY 只代表播放器具备播放条件，不代表视频已经真正出首帧。
+        // 保留首帧 watchdog，让上层在黑屏时有机会切换渲染方式/解码内核。
+        if (!mIsPreparing) notifyRenderingStarted();
     }
 
     @Override
@@ -530,8 +559,9 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         if (mIsPreparing) {
             if (playbackState == Player.STATE_READY) {
                 mPlayerEventListener.onPrepared();
-                mPlayerEventListener.onInfo(MEDIA_INFO_RENDERING_START, 0);
                 mIsPreparing = false;
+                // 音频-only 资源没有视频首帧事件，可以在 READY 时视为起播完成。
+                if (!hasVideoTrack || videoFrameRendered) notifyRenderingStarted();
             }
             return;
         }
@@ -564,50 +594,62 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             return;
         }
         String proxyServer = Hawk.get(HawkConfig.PROXY_SERVER, "");
-        if ("".equals(proxyServer)) {
-            if (retriedTimes == 0) {
-                retriedTimes = 1;
-                // 容器/内容类型识别错误（典型：无扩展名地址被当成 HLS）时，重试改成渐进式解析
-                if (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
-                        || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE) {
-                    forceProgressiveNext = true;
-                }
+        // 先处理错误容器推断：无扩展名直链常被默认识别为 HLS，但真实响应可能是 MP4/TS。
+        // 此次回退不消耗代理列表的序号；渐进式仍失败时，才继续尝试 SOCKS 备用代理。
+        if (!progressiveRetryAttempted
+                && (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
+                || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+            progressiveRetryAttempted = true;
+            forceProgressiveNext = true;
+            try {
                 setDataSource(path, headers);
                 prepareAsync();
                 start();
-            } else {
-                if (mPlayerEventListener != null) {
-                    mPlayerEventListener.onError(error.errorCode, lastErrorMessage);
+                return;
+            } catch (RuntimeException retryError) {
+                Log.w("tag--", "Progressive source retry failed; continue with proxy fallback", retryError);
+            }
+        }
+        if (proxyServer == null || proxyServer.trim().isEmpty()) {
+            if (retriedTimes == 0 && !progressiveRetryAttempted) {
+                retriedTimes = 1;
+                socksProxyHost = null;
+                socksProxyPort = 0;
+                try {
+                    setDataSource(path, headers);
+                    prepareAsync();
+                    start();
+                    return;
+                } catch (RuntimeException retryError) {
+                    Log.w("tag--", "Exo one-time retry failed", retryError);
                 }
             }
-            return;
-        }
-        String[] proxyServers = proxyServer.split("\\s+|,|;|，");
-        if (retriedTimes > proxyServers.length - 1) {
             if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
+                mPlayerEventListener.onError(error.errorCode, lastErrorMessage);
             }
             return;
         }
-        String[] ps = proxyServers[retriedTimes].split(":");
-        if (ps.length != 2) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
+        java.util.List<SocksProxyParser.Endpoint> proxyServers = SocksProxyParser.parseList(proxyServer);
+        while (retriedTimes < proxyServers.size()) {
+            SocksProxyParser.Endpoint endpoint = proxyServers.get(retriedTimes++);
+            try {
+                socksProxyHost = endpoint.host;
+                socksProxyPort = endpoint.port;
+                setDataSource(path, headers);
+                prepareAsync();
+                start();
+                return;
+            } catch (RuntimeException retryError) {
+                // 坏代理只跳过当前项，不应该阻断后续备用代理。
+                Log.w("tag--", "Skip SOCKS proxy " + endpoint, retryError);
             }
-            return;
         }
-        try {
-            mMediaSourceHelper.setSocksProxy(ps[0], Integer.parseInt(ps[1]));
-            retriedTimes++;
-            setDataSource(path, headers);
-            prepareAsync();
-            start();
-        } catch (Exception e) {
-            if (mPlayerEventListener != null) {
-                mPlayerEventListener.onError(error.errorCode, PlayerHelper.getRootCauseMessage(error));
-            }
-            return;
+        socksProxyHost = null;
+        socksProxyPort = 0;
+        if (mPlayerEventListener != null) {
+            mPlayerEventListener.onError(error.errorCode, lastErrorMessage);
         }
+        return;
     }
 
     @Override

@@ -57,7 +57,9 @@ export GRADLE_USER_HOME=/path/to/gradle-home
 ./gradlew :app:testUniversalGenericNormalDebugUnitTest
 ```
 
-128 个用例（27 个测试文件）。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
+140 个用例（29 个测试文件）。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
+
+更新下载器支持 `update.json` 的 `mirrors` 完整 HTTPS 地址列表，可配置 Gitee Release 或对象存储/CDN；具体格式与 Range 回源建议见 `docs/CHINA_DOWNLOAD_ACCELERATION.md`。
 
 注意：
 

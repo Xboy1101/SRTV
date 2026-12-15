@@ -93,7 +93,7 @@ public class IjkmPlayer extends IjkPlayer {
                 : new java.util.HashMap<>(headers);
         try {
             if (path != null && !TextUtils.isEmpty(path)) {
-                if(path.startsWith("rtsp")){
+                if(path.regionMatches(true, 0, "rtsp://", 0, 7)){
                     mMediaPlayer.setOption(1, "infbuf", 1);
                     mMediaPlayer.setOption(1, "rtsp_transport", "tcp");
                     mMediaPlayer.setOption(1, "rtsp_flags", "prefer_tcp");
@@ -142,24 +142,44 @@ public class IjkmPlayer extends IjkPlayer {
         }
     }
     private void setDataSourceHeader(Map<String, String> headers) {
-        if (headers != null && !headers.isEmpty()) {
-            String userAgent = headers.get("User-Agent");
-            if (!TextUtils.isEmpty(userAgent)) {
-                mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", userAgent);
-                // 移除header中的User-Agent，防止重复
-                headers.remove("User-Agent");
+        if (headers == null || headers.isEmpty()) return;
+
+        String userAgent = null;
+        java.util.Iterator<Map.Entry<String, String>> iterator = headers.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<String, String> entry = iterator.next();
+            String name = entry.getKey();
+            if (name != null && "User-Agent".equalsIgnoreCase(name.trim())) {
+                if (TextUtils.isEmpty(userAgent)) userAgent = entry.getValue();
+                // 大小写不同的 User-Agent 也只通过 FFmpeg 专用选项设置一次。
+                iterator.remove();
             }
-            if (headers.size() > 0) {
-                StringBuilder sb = new StringBuilder();
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    sb.append(entry.getKey());
-                    sb.append(":");
-                    String value = entry.getValue();
-                    if (!TextUtils.isEmpty(value))
-                        sb.append(entry.getValue());
-                    sb.append("\r\n");
-                    mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "headers", sb.toString());
+        }
+        if (!TextUtils.isEmpty(userAgent)) {
+            String safeUserAgent = userAgent.replace('\r', ' ').replace('\n', ' ').trim();
+            if (!safeUserAgent.isEmpty()) {
+                mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "user_agent", safeUserAgent);
+            }
+        }
+
+        if (!headers.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                String name = entry.getKey();
+                String value = entry.getValue();
+                if (TextUtils.isEmpty(name) || value == null) continue;
+                String normalizedName = name.trim();
+                // 避免配置中的换行/冒号破坏请求头边界。
+                if (normalizedName.isEmpty() || normalizedName.indexOf(':') >= 0
+                        || normalizedName.indexOf('\r') >= 0 || normalizedName.indexOf('\n') >= 0) {
+                    continue;
                 }
+                String safeValue = value.replace('\r', ' ').replace('\n', ' ').trim();
+                sb.append(normalizedName).append(": ").append(safeValue).append("\r\n");
+            }
+            if (sb.length() > 0) {
+                // 一次性设置完整 headers，避免循环中反复覆盖同一个 IJK 选项。
+                mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "headers", sb.toString());
             }
         }
     }

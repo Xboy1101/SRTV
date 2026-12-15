@@ -1,18 +1,24 @@
 {
- "versionCode": 53,
- "versionName": "2.3.17",
+ "versionCode": 56,
+ "versionName": "2.3.20",
  "forceUpdate": false,
- "releaseNote": "源码复核 8 项：IJK 配置容错、更新清单 SHA-256 校验十六进制、发布链路安全加固（命令注入/HTML 转义/工作区干净/SSH 指纹/缺 token 即失败）",
- "apkUrl": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.17/StarRiverTV-v2.3.17-release-universal.apk",
- "sha256": "a7035a66e8ec94fc7793773c2fafb1c21fe673f8433739f29d6f0e6860e303d6",
+ "releaseNote": "修复播放器自动切换后错误遮罩残留：起播成功立即清理提示并终止旧候选链；候选详情与超时按代际隔离，旧结果不再误判新候选；首帧后短时间内的真实故障仍能自动重试/换线/换源。",
+ "apkUrl": "https://gitee.com/xboy1101/starriver-tv/releases/download/v2.3.20/StarRiverTV-v2.3.20-release-universal.apk",
+ "sha256": "478c0d2fe0d4bce2c9ab1be6328b3ca5006d3750799be683f119644cda7af60e",
  "apks": {
   "universalGenericNormal": {
-   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.17/StarRiverTV-v2.3.17-release-universal.apk",
-   "sha256": "a7035a66e8ec94fc7793773c2fafb1c21fe673f8433739f29d6f0e6860e303d6"
+   "url": "https://gitee.com/xboy1101/starriver-tv/releases/download/v2.3.20/StarRiverTV-v2.3.20-release-universal.apk",
+   "sha256": "478c0d2fe0d4bce2c9ab1be6328b3ca5006d3750799be683f119644cda7af60e",
+   "mirrors": [
+    "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.20/StarRiverTV-v2.3.20-release-universal.apk"
+   ]
   },
   "universalGenericPython": {
-   "url": "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.17/StarRiverTV-v2.3.17-release-universal-python.apk",
-   "sha256": "77961266ea5b1ba19dd8ee382b42e79e5415199fd326543d3a3336139027870e"
+   "url": "https://gitee.com/xboy1101/starriver-tv/releases/download/v2.3.20/StarRiverTV-v2.3.20-release-universal-python.apk",
+   "sha256": "bdf0c7925648127c8a1815eb285124e00cacc686be198300e3c37acc0a7b3b91",
+   "mirrors": [
+    "https://github.com/Xboy1101/starriver-tv/releases/download/v2.3.20/StarRiverTV-v2.3.20-release-universal-python.apk"
+   ]
   }
  }
 }

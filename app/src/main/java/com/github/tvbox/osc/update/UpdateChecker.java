@@ -92,10 +92,9 @@ public final class UpdateChecker {
         final java.util.List<String> endpoints = new java.util.ArrayList<>();
         if (channelUrls != null) {
             for (String url : channelUrls) {
-                if (url != null && !url.trim().isEmpty()
-                        && (url.startsWith("https://") || url.startsWith("http://"))
-                        && !endpoints.contains(url)) {
-                    endpoints.add(url);
+                String trimmed = url == null ? null : url.trim();
+                if (UpdateInfo.isHttpsUrl(trimmed) && !endpoints.contains(trimmed)) {
+                    endpoints.add(trimmed);
                 }
             }
         }

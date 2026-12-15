@@ -59,6 +59,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -67,9 +68,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -881,17 +884,38 @@ public class SourceViewModel extends ViewModel {
     }
     // searchContent
     /**
-     * type-3 搜索共用池（V10）：缓存线程池，线程 60s 空闲后自动回收；守护线程，不阻塞进程退出。
-     * 多个 type-3 搜索并发时各占一个线程，不会像共用单线程池那样排队等到超时。
+     * type-3 搜索共用池。使用有界线程数和队列，避免异常爬虫不响应中断时
+     * cachedThreadPool 无限制创建线程，最终拖垮电视盒子。队列满时快速失败并发完成事件。
      */
-    private static final ExecutorService type3SearchPool = Executors.newCachedThreadPool(new ThreadFactory() {
-        @Override
-        public Thread newThread(Runnable r) {
-            Thread t = new Thread(r, "type3-search");
-            t.setDaemon(true);
-            return t;
+    private static final int TYPE3_SEARCH_THREADS = 8;
+    private static final int TYPE3_SEARCH_QUEUE_SIZE = 48;
+    private static final ThreadPoolExecutor type3SearchPool = new ThreadPoolExecutor(
+            TYPE3_SEARCH_THREADS,
+            TYPE3_SEARCH_THREADS,
+            0L,
+            TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<Runnable>(TYPE3_SEARCH_QUEUE_SIZE),
+            new ThreadFactory() {
+                private final AtomicInteger sequence = new AtomicInteger();
+
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "type3-search-" + sequence.incrementAndGet());
+                    t.setDaemon(true);
+                    return t;
+                }
+            },
+            new ThreadPoolExecutor.AbortPolicy()
+    );
+
+    private static void cancelType3Search(Future<String> future) {
+        if (future == null) return;
+        future.cancel(true);
+        // submit() 返回的 FutureTask 同时也是队列中的 Runnable；及时移除，避免取消任务占满队列。
+        if (future instanceof Runnable) {
+            type3SearchPool.remove((Runnable) future);
         }
-    });
+    }
 
     public void getSearch(String sourceKey, String wd) {
         getSearch(sourceKey, wd, 0);
@@ -909,26 +933,38 @@ public class SourceViewModel extends ViewModel {
         }
         int type = sourceBean.getType();
         if (type == 3) {
-            // 与 getSort/getDetail 的 type-3 对齐：包进带超时的 Future，避免挂死的 jar 爬虫
-            // 永久占住搜索线程（池耗尽后搜索整体停摆）。超时按失败分支发完成事件，保证计数扣减。
-            // V10：复用共用缓存池，不再每次新建单线程池——不响应中断的爬虫滞留的线程 60s 空闲后回收，
-            // 守护线程也不阻塞进程退出；共用池永不 shutdown，不要在 finally 里关它。
-            Future<String> future = type3SearchPool.submit(new Callable<String>() {
-                @Override
-                public String call() throws Exception {
-                    Spider sp = ApiConfig.get().getCSP(sourceBean);
-                    return sp.searchContent(wd, false);
-                }
-            });
+            // type-3 爬虫放入有界共享池并设置超时；中断/超时会取消 Future，避免旧搜索继续消耗资源。
+            // 个别 jar 不响应中断时最多占用固定数量工作线程，不会像 cachedThreadPool 一样无限扩容。
+            final Future<String> future;
+            try {
+                future = type3SearchPool.submit(new Callable<String>() {
+                    @Override
+                    public String call() throws Exception {
+                        Spider sp = ApiConfig.get().getCSP(sourceBean);
+                        if (sp == null) return "";
+                        return sp.searchContent(wd, false);
+                    }
+                });
+            } catch (RejectedExecutionException e) {
+                LOG.e("type-3 search pool is busy, skip source: " + sourceBean.getKey());
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
+                return;
+            }
             String search = null;
             try {
-                search = future.get(15, TimeUnit.SECONDS);
+                // UI 搜索轮次的总等待窗口约 12 秒，type-3 提前 10 秒超时，给页面留出收尾时间。
+                search = future.get(10, TimeUnit.SECONDS);
             } catch (TimeoutException e) {
-                e.printStackTrace();
-                LOG.i("type-3 search timeout, spider may not respond to interrupt: " + sourceBean.getKey());
-                future.cancel(true);
-            } catch (InterruptedException | ExecutionException e) {
-                e.printStackTrace();
+                LOG.i("type-3 search timeout, cancel spider: " + sourceBean.getKey());
+                cancelType3Search(future);
+            } catch (InterruptedException e) {
+                cancelType3Search(future);
+                Thread.currentThread().interrupt();
+                // 当前搜索线程被新一轮搜索或页面退出取消，发一个完成事件以便当前轮计数能正确收尾。
+                EventBus.getDefault().post(new RefreshEvent(RefreshEvent.TYPE_SEARCH_RESULT, null, serial));
+                return;
+            } catch (ExecutionException e) {
+                LOG.e("type-3 search failed: " + sourceBean.getKey() + ": " + e.getMessage());
             }
             if (!TextUtils.isEmpty(search)) {
                 json(searchResult, search, sourceBean.getKey(), serial);

@@ -135,6 +135,8 @@ public class PlayerHelper {
             return "Reex";
         } else if (playType == 12) {
             return "Kodi";
+        } else if (playType == 13) {
+            return "VLC";
         } else {
             return "系统";
         }
