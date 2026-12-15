@@ -85,6 +85,9 @@ public final class UpdateDownloader {
     private static final int SLOW_WINDOWS_TO_SWITCH = 2;
     /** 剩余不足这么多就不再切换，下完比换源重连划算 */
     private static final long SLOW_MIN_REMAINING_BYTES = 2L * 1024 * 1024;
+    /** 停顿看门狗：有源可切时，连续这么久没收到字节就放弃本源（测速窗口只在读到数据时
+     *  运行，卡死/慢 TTFB 测不到，原来要等 60 秒 readTimeout 才切） */
+    private static final long STALL_TIMEOUT_MS = 10_000;
 
     private UpdateDownloader() {
     }
@@ -310,6 +313,31 @@ public final class UpdateDownloader {
         }
         Call call = client().newCall(requestBuilder.build());
         handle.activeCall = call;
+        // 停顿看门狗：响应头/数据长时间不来就取消本源，按慢速切走（已下字节保留续传）
+        final AtomicBoolean stalled = new AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicLong lastByteMs =
+                new java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis());
+        Thread watchdog = null;
+        if (slowSwitchEnabled) {
+            watchdog = new Thread(() -> {
+                while (!Thread.currentThread().isInterrupted()) {
+                    try {
+                        Thread.sleep(1000);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    if (System.currentTimeMillis() - lastByteMs.get() > STALL_TIMEOUT_MS) {
+                        stalled.set(true);
+                        call.cancel();
+                        return;
+                    }
+                }
+            }, "update-stall-watchdog");
+            watchdog.setDaemon(true);
+            watchdog.start();
+        }
+        File backupFile = new File(partFile.getParentFile(), partFile.getName() + ".bak");
+        boolean succeeded = false;
         try (Response response = call.execute()) {
             int code = response.code();
             if (code == 416 && offset > 0) {
@@ -344,6 +372,13 @@ public final class UpdateDownloader {
                         : (contentLength >= 0 ? offset + contentLength : -1L);
             } else if (code == 200) {
                 // 源站不支持 Range：服务端从头返回，必须覆盖旧临时文件，不能重复追加。
+                // 已有进度先备份：本源若中途失败/太慢，恢复备份供下一个源续传，
+                // 不让一个不支持 Range 的源把已下进度清零。
+                if (offset > 0 && partFile.isFile()) {
+                    deleteQuietly(backupFile);
+                    //noinspection ResultOfMethodCallIgnored
+                    partFile.renameTo(backupFile);
+                }
                 append = false;
                 offset = 0;
                 total = body.contentLength();
@@ -374,6 +409,7 @@ public final class UpdateDownloader {
                     }
                     fos.write(buf, 0, n);
                     downloaded += n;
+                    lastByteMs.set(System.currentTimeMillis());
                     if (downloaded > MAX_APK_BYTES) {
                         call.cancel();
                         deleteQuietly(partFile);
@@ -443,15 +479,32 @@ public final class UpdateDownloader {
             long elapsedMs = firstByteMs > 0
                     ? Math.max(1, System.currentTimeMillis() - firstByteMs) : 1;
             long speed = (downloaded - offset) * 1000 / elapsedMs;
-            return finishSuccess(partFile, target, url, speed);
+            AttemptResult ok = finishSuccess(partFile, target, url, speed);
+            succeeded = ok.kind == AttemptKind.SUCCESS;
+            return ok;
         } catch (Throwable th) {
             if (handle.isCancelled()) {
                 return AttemptResult.cancelled();
+            }
+            if (stalled.get()) {
+                LOG.e("Update download stalled via " + label + ", switching source");
+                return AttemptResult.slow(0);
             }
             String error = th.getMessage() == null ? th.getClass().getSimpleName() : th.getMessage();
             LOG.e("Update download failed via " + label + ": " + error);
             return AttemptResult.failed(error);
         } finally {
+            if (watchdog != null) watchdog.interrupt();
+            // 200 覆盖备份的去留：成功删备份；失败/太慢且备份更长则恢复进度
+            if (backupFile.isFile()) {
+                if (succeeded || (partFile.isFile() && partFile.length() >= backupFile.length())) {
+                    deleteQuietly(backupFile);
+                } else {
+                    deleteQuietly(partFile);
+                    //noinspection ResultOfMethodCallIgnored
+                    backupFile.renameTo(partFile);
+                }
+            }
             handle.activeCall = null;
         }
     }

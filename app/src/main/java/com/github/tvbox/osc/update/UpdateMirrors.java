@@ -66,23 +66,38 @@ final class UpdateMirrors {
      * 公共代理记其前缀，其余（直连或 update.json 配置的自有镜像）记 ""（直连优先）。
      */
     static void rememberCandidate(String originalUrl, String candidateUrl) {
-        if (originalUrl != null && candidateUrl != null
-                && candidateUrl.equals(resolve(GITEE, originalUrl))) {
-            remember(GITEE);
+        // 按候选地址本身分类，不依赖主源形态：清单主源可能是 Gitee 完整 URL、
+        // 备用才是 GitHub，此时拿主源比对会永远记成 ""，记忆不起作用。
+        if (candidateUrl == null) {
+            remember("");
             return;
         }
-        if (!isGitHubUrl(originalUrl) || candidateUrl == null) {
-            remember("");
+        if (candidateUrl.startsWith(GITEE_RELEASE_PREFIX)) {
+            remember(GITEE);
             return;
         }
         for (String prefix : PREFIXES) {
             if (!prefix.isEmpty() && !GITEE.equals(prefix)
-                    && candidateUrl.equals(prefix + originalUrl)) {
+                    && candidateUrl.startsWith(prefix + "https://github.com/")) {
                 remember(prefix);
                 return;
             }
         }
-        remember("");
+        if (isGitHubUrl(candidateUrl)) {
+            remember("");
+            return;
+        }
+        // 配置的自有镜像（OSS/CDN 等）：记 host，下次把同 host 的候选排最前
+        String host = hostOf(candidateUrl);
+        remember(host == null ? "" : "host:" + host);
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return null;
+        int start = url.indexOf("://");
+        if (start < 0) return null;
+        int end = url.indexOf('/', start + 3);
+        return end < 0 ? url.substring(start + 3) : url.substring(start + 3, end);
     }
 
     /**
@@ -96,7 +111,7 @@ final class UpdateMirrors {
             return list;
         }
         String pref = preferred;
-        if (pref != null && resolve(pref, url) != null) {
+        if (pref != null && !pref.startsWith("host:") && resolve(pref, url) != null) {
             list.add(pref);
         }
         for (String source : PREFIXES) {
@@ -127,9 +142,21 @@ final class UpdateMirrors {
 
         List<String> result = new ArrayList<>();
         String pref = preferred;
-        if (pref != null && !pref.isEmpty()) {
-            String preferredUrl = resolve(pref, url);
-            if (preferredUrl != null) addUnique(result, preferredUrl);
+        if (pref != null && pref.startsWith("host:")) {
+            String host = pref.substring("host:".length());
+            for (String base : bases) {
+                if (host.equals(hostOf(base))) addUnique(result, base);
+            }
+        } else if (pref != null && !pref.isEmpty() && !GITEE.equals(pref)) {
+            // 代理前缀只拼 GitHub 地址，绝不拼到 Gitee/自有镜像上
+            for (String base : bases) {
+                if (isGitHubUrl(base)) addUnique(result, pref + base);
+            }
+        } else if (pref != null && pref.isEmpty()) {
+            // 直连最快：GitHub 主源排在 Gitee 改写之前
+            for (String base : bases) {
+                if (isGitHubUrl(base)) addUnique(result, base);
+            }
         }
         for (String base : bases) {
             String gitee = resolve(GITEE, base);

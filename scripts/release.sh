@@ -179,8 +179,11 @@ SHA_NORMAL=$(sha256sum "$NORMAL" | cut -d' ' -f1)
 SHA_PYTHON=$(sha256sum "$PYTHON" | cut -d' ' -f1)
 SIZE_NORMAL=$(stat -c %s "$NORMAL")
 
-# 配置 Gitee 主源时，必须在发布流程开始前确认同 tag、同文件名的 Release 附件已上传。
-# 否则不能先推 update.json 再发现客户端下载地址是 404。
+# 配置 Gitee 主源时确认同 tag、同文件名的 Release 附件最终存在，避免 update.json
+# 指向 404。附件有两条到达路径，二选一即可：
+#   a) 已手工预传（此处预检 200）；
+#   b) 设了 GITEE_TOKEN，第 5.6 步会自动建 Release 并上传附件（预检缺失只警告）。
+# 两条都没有才 die：清单会把 Gitee 写成主源却永远 404。
 if [ -n "${GITEE_RELEASE_BASE_URL:-}" ]; then
   case "$GITEE_RELEASE_BASE_URL" in
     https://gitee.com/*/releases/download|https://gitee.com/*/releases/download/) ;;
@@ -190,7 +193,13 @@ if [ -n "${GITEE_RELEASE_BASE_URL:-}" ]; then
   for name in "$(basename "$NORMAL")" "$(basename "$PYTHON")"; do
     u="$GITEE_BASE/$name"
     code=$(curl -sS -o /dev/null -I -L --max-time 60 -w '%{http_code}' "$u" 2>/dev/null || echo 000)
-    [ "$code" = "200" ] && ok "$code  $u" || die "$code  $u（请先上传同 tag 的 Gitee Release 附件）"
+    if [ "$code" = "200" ]; then
+      ok "$code  $u"
+    elif [ -n "${GITEE_TOKEN:-}" ]; then
+      warn "$code  $u（附件尚不存在，第 5.6 步将用 GITEE_TOKEN 自动上传）"
+    else
+      die "$code  $u（未预传附件且未设 GITEE_TOKEN 自动上传：请预传、设 GITEE_TOKEN，或取消 GITEE_RELEASE_BASE_URL）"
+    fi
   done
 fi
 

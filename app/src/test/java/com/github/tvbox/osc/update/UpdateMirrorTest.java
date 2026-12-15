@@ -130,4 +130,29 @@ public class UpdateMirrorTest {
             UpdateMirrors.remember(null);
         }
     }
+
+    @Test
+    public void rememberCandidateClassifiesByCandidateWhenPrimaryIsGitee() {
+        // 清单主源是 Gitee 完整 URL、备用 GitHub：经代理下完应记住代理，
+        // 且下次代理只拼 GitHub 地址、不拼 Gitee
+        UpdateMirrors.rememberCandidate(GITEE_APK_URL, "https://ghfast.top/" + APK_URL);
+        try {
+            List<String> urls = UpdateMirrors.downloadCandidates(
+                    GITEE_APK_URL, Collections.singletonList(APK_URL));
+            assertEquals("https://ghfast.top/" + APK_URL, urls.get(0));
+            for (String u : urls) {
+                assertTrue(!u.contains("ghfast.top/https://gitee.com"));
+            }
+        } finally {
+            UpdateMirrors.remember(null);
+        }
+        // 经 Gitee 下完应记住 Gitee，而不是空值被忽略
+        UpdateMirrors.rememberCandidate(GITEE_APK_URL, GITEE_APK_URL);
+        try {
+            assertEquals(GITEE_APK_URL, UpdateMirrors.downloadCandidates(
+                    GITEE_APK_URL, Collections.singletonList(APK_URL)).get(0));
+        } finally {
+            UpdateMirrors.remember(null);
+        }
+    }
 }
