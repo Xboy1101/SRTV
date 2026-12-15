@@ -47,7 +47,12 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.greenrobot.eventbus.EventBus;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.UnsupportedEncodingException;
+import java.nio.charset.StandardCharsets;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.SocketTimeoutException;
@@ -183,6 +188,98 @@ public class SourceViewModel extends ViewModel {
             sortResult.postValue(null);
             return;
         }
+        // 磁盘缓存（stale-while-revalidate）：冷启动先用上次的首页数据秒开，
+        // 6 小时内直接用缓存不再抓站；过期则先展示旧数据、后台刷新写回磁盘。
+        // 此前只有内存缓存，进程被杀后每次冷启动都要重跑 homeContent（爬虫源可达数秒~20 秒）。
+        final SourceBean diskSource = sourceBean;
+        final String diskKey = sortCacheKey;
+        spThreadPool.execute(() -> {
+            boolean stalePosted = false;
+            try {
+                File cacheFile = homeCacheFile(diskKey);
+                String body = readHomeCache(cacheFile);
+                if (body != null) {
+                    AbsSortXml diskCached = parseHomeBody(diskSource, body);
+                    if (diskCached != null && diskCached.classes != null
+                            && diskCached.classes.sortList != null && !diskCached.classes.sortList.isEmpty()) {
+                        sortCache.put(diskKey, diskCached);
+                        sortResult.postValue(diskCached);
+                        stalePosted = true;
+                        long age = System.currentTimeMillis() - cacheFile.lastModified();
+                        if (age >= 0 && age < HOME_CACHE_TTL_MS) {
+                            LOG.i("echo--getSort-disk-cached--" + sourceKey);
+                            return;
+                        }
+                    }
+                }
+            } catch (Throwable th) {
+                th.printStackTrace();
+            }
+            fetchSort(diskSource, diskKey, stalePosted);
+        });
+    }
+
+    /** 首页磁盘缓存有效期：期内冷启动不再抓站，过期后台刷新 */
+    private static final long HOME_CACHE_TTL_MS = 6L * 60 * 60 * 1000;
+
+    private File homeCacheFile(String sortCacheKey) {
+        File dir = new File(App.getInstance().getCacheDir(), "home-sort");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, MD5.encode(sortCacheKey) + ".txt");
+    }
+
+    private String readHomeCache(File file) {
+        if (file == null || !file.exists() || file.length() == 0 || file.length() > 8L * 1024 * 1024) return null;
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Throwable th) {
+            th.printStackTrace();
+            return null;
+        }
+    }
+
+    private void writeHomeCache(String sortCacheKey, String body) {
+        if (body == null || body.isEmpty()) return;
+        // 写盘放后台线程，不阻塞首页数据回调
+        spThreadPool.execute(() -> {
+            try {
+                File file = homeCacheFile(sortCacheKey);
+                File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(body.getBytes(StandardCharsets.UTF_8));
+                }
+                if (!tmp.renameTo(file)) {
+                    try (FileOutputStream out = new FileOutputStream(file)) {
+                        out.write(body.getBytes(StandardCharsets.UTF_8));
+                    }
+                    tmp.delete();
+                }
+            } catch (Throwable th) {
+                th.printStackTrace();
+            }
+        });
+    }
+
+    /** 解析缓存的首页原始响应；HOME_REC 时尽量从原文里带出推荐列表 */
+    private AbsSortXml parseHomeBody(SourceBean sourceBean, String body) {
+        AbsSortXml sortXml = sourceBean.getType() == 0 ? sortXml(null, body) : sortJson(null, body);
+        if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, 0) == 1
+                && (sortXml.videoList == null || sortXml.videoList.isEmpty())
+                && sourceBean.getType() != 0) {
+            AbsXml absXml = json(null, body, sourceBean.getKey());
+            if (absXml != null && absXml.movie != null && absXml.movie.videoList != null
+                    && !absXml.movie.videoList.isEmpty()) {
+                sortXml.videoList = absXml.movie.videoList;
+            }
+        }
+        return sortXml;
+    }
+
+    private void fetchSort(final SourceBean sourceBean, final String sortCacheKey, final boolean stalePosted) {
         final int type = sourceBean.getType();
         if (type == 3) {
             Runnable waitResponse = new Runnable() {
@@ -206,6 +303,7 @@ public class SourceViewModel extends ViewModel {
                         e.printStackTrace();
                     } finally {
                         if (sortJson != null) {
+                            writeHomeCache(sortCacheKey, sortJson);
                             final AbsSortXml sortXml = sortJson(sortResult, sortJson);
                             if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, 0) == 1) {
                                 AbsXml absXml = json(null, sortJson, sourceBean.getKey());
@@ -227,7 +325,7 @@ public class SourceViewModel extends ViewModel {
                                 sortResult.postValue(sortXml);
                                 sortCache.put(sortCacheKey, sortXml);
                             }
-                        } else {
+                        } else if (!stalePosted) {
                             sortResult.postValue(null);
                         }
                         try {
@@ -254,6 +352,7 @@ public class SourceViewModel extends ViewModel {
 
                         @Override
                         public void onSuccess(Response<String> response) {
+                            writeHomeCache(sortCacheKey, response.body());
                             AbsSortXml sortXml = null;
                             if (type == 0) {
                                 String xml = response.body();
@@ -285,7 +384,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            sortResult.postValue(null);
+                            if (!stalePosted) sortResult.postValue(null);
                         }
                     });
         } else if (type == 4) {
@@ -294,16 +393,16 @@ public class SourceViewModel extends ViewModel {
             withFixedExtend(sourceBean.getExt(), new ExtendReady() {
                 @Override
                 public void onReady(String extend) {
-                    sendSortRequest(sortSite, sortKey, extend);
+                    sendSortRequest(sortSite, sortKey, extend, stalePosted);
                 }
             });
-        } else {
+        } else if (!stalePosted) {
             sortResult.postValue(null);
         }
     }
 
     /** type 4 的分类请求（从 getSort 抽出：extend 就绪后再发，主线程不再等 5 秒） */
-    private void sendSortRequest(final SourceBean sourceBean, final String sortCacheKey, String extend) {
+    private void sendSortRequest(final SourceBean sourceBean, final String sortCacheKey, String extend, final boolean stalePosted) {
             OkGo.<String>get(sourceBean.getApi())
                     .tag(sourceBean.getKey() + "_sort")
                     .params("filter", "true")
@@ -322,6 +421,7 @@ public class SourceViewModel extends ViewModel {
                         public void onSuccess(Response<String> response) {
                             String sortJson = response.body();
                             if (sortJson != null) {
+                                writeHomeCache(sortCacheKey, sortJson);
                                 final AbsSortXml sortXml = sortJson(sortResult, sortJson);
                                 if (sortXml != null && Hawk.get(HawkConfig.HOME_REC, 0) == 1) {
                                     AbsXml absXml = json(null, sortJson, sourceBean.getKey());
@@ -343,7 +443,7 @@ public class SourceViewModel extends ViewModel {
                                     sortResult.postValue(sortXml);
                                     sortCache.put(sortCacheKey, sortXml);
                                 }
-                            } else {
+                            } else if (!stalePosted) {
                                 sortResult.postValue(null);
                             }
                         }
@@ -351,7 +451,7 @@ public class SourceViewModel extends ViewModel {
                         @Override
                         public void onError(Response<String> response) {
                             super.onError(response);
-                            sortResult.postValue(null);
+                            if (!stalePosted) sortResult.postValue(null);
                         }
                     });
     }

@@ -129,7 +129,8 @@ public class ImgUtil {
             if (roundingRadius == 0) roundingRadius = 1;
             RequestOptions requestOptions = new RequestOptions()
                 .format(DecodeFormat.PREFER_RGB_565)
-                .diskCacheStrategy(getDiskCacheStrategy(4))
+                // ALL: cache original+transformed posters on disk for cold start
+                .diskCacheStrategy(getDiskCacheStrategy(3))
                 .dontAnimate()
                 .transform(new CenterCrop(), new RoundedCorners(roundingRadius));
             if (newWidth > 0 && newHeight > 0) {
