@@ -75,7 +75,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         try {
             mMediaPlayer.setDataSource(mAppContext, Uri.parse(path), headers);
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -85,7 +85,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
         try {
             mMediaPlayer.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -123,7 +123,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             mIsPreparing = true;
             mMediaPlayer.prepareAsync();
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -162,7 +162,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
                 mMediaPlayer.seekTo((int) time);
             }
         } catch (IllegalStateException e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -207,19 +207,23 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
 
     @Override
     public void setSurface(Surface surface) {
+        // release 后渲染层解绑会回调到这里, 内层已释放时静默忽略,
+        // 不能伪造 onError 触发上层 autoRetry 复活旧播放
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.setSurface(surface);
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            if (surface != null) notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
     @Override
     public void setDisplay(SurfaceHolder holder) {
+        if (mMediaPlayer == null) return;
         try {
             mMediaPlayer.setDisplay(holder);
         } catch (Exception e) {
-            mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+            if (holder != null) notifyError(-1, PlayerHelper.getRootCauseMessage(e));
         }
     }
 
@@ -245,7 +249,7 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             try {
                 mMediaPlayer.setPlaybackParams(mMediaPlayer.getPlaybackParams().setSpeed(speed));
             } catch (Exception e) {
-                mPlayerEventListener.onError(-1, PlayerHelper.getRootCauseMessage(e));
+                // 倍速设置失败只降级为原速, 不上报致命错误触发降级链
             }
         }
     }
@@ -383,4 +387,4 @@ public class AndroidMediaPlayer extends AbstractPlayer implements MediaPlayer.On
             e.printStackTrace();
         }
     }
-}
+}

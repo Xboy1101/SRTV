@@ -476,7 +476,24 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     }
                 }
             }
-            if (selectedGroup == null || selectedIndex < 0) return;
+            if (selectedGroup == null || selectedIndex < 0) {
+                // 全部视频轨不支持时 selector 可能不选轨: 有兼容轨先重选,
+                // 没有则上抛, 不能静默黑屏等看门狗
+                if (compatibleGroup != null && !trackOverrideAttempted
+                        && applyVideoTrackOverride(compatibleGroup, compatibleIndex)) {
+                    trackOverrideAttempted = true;
+                    return;
+                }
+                if (compatibleGroup == null && !unsupportedTrackErrorFired) {
+                    unsupportedTrackErrorFired = true;
+                    errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+                    lastErrorMessage = "视频轨不受支持: 无可选中视频轨";
+                    if (mPlayerEventListener != null) {
+                        mPlayerEventListener.onError(errorCode, lastErrorMessage);
+                    }
+                }
+                return;
+            }
             Format selectedFormat = selectedGroup.getTrackFormat(selectedIndex);
             boolean selectedSupported = selectedGroup.isTrackSupported(selectedIndex);
             boolean selectedIsDv = isDolbyVision(selectedFormat);
@@ -484,14 +501,14 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                     || (selectedIsDv && compatibleGroup != null
                     && compatibleGroup.getMediaTrackGroup() != selectedGroup.getMediaTrackGroup());
             if (needReselect && compatibleGroup != null && !trackOverrideAttempted) {
-                trackOverrideAttempted = true;
                 if (applyVideoTrackOverride(compatibleGroup, compatibleIndex)) {
+                    trackOverrideAttempted = true;
                     Log.i("tag--", "reselected compatible video track: "
                             + compatibleGroup.getTrackFormat(compatibleIndex).codecs);
                     return;
                 }
             }
-            if (!selectedSupported && compatibleGroup == null && !unsupportedTrackErrorFired) {
+            if (!selectedSupported && !unsupportedTrackErrorFired) {
                 unsupportedTrackErrorFired = true;
                 errorCode = PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
                 lastErrorMessage = "视频轨不受支持: " + selectedFormat.sampleMimeType
@@ -557,6 +574,16 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     public void onPlaybackStateChanged(int playbackState) {
         if (mPlayerEventListener == null) return;
         if (mIsPreparing) {
+            if (playbackState == Player.STATE_ENDED) {
+                // 极短片/空流 prepare 后直接结束: 不能吞掉, 否则停在 PREPARING 不切下一集
+                mIsPreparing = false;
+                mPlayerEventListener.onCompletion();
+                return;
+            }
+            if (playbackState == Player.STATE_IDLE) {
+                mIsPreparing = false;
+                return;
+            }
             if (playbackState == Player.STATE_READY) {
                 mPlayerEventListener.onPrepared();
                 mIsPreparing = false;
