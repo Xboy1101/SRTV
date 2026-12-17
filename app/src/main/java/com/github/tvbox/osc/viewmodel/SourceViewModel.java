@@ -1228,7 +1228,7 @@ public class SourceViewModel extends ViewModel {
     //开销会不会太大了 参考 FongMi 写法优化 获取播放地址代码
     public ExecutorService threadPoolGetPlay = null;
 
-    public void getPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey) {
+    public void getPlay(String sourceKey, String playFlag, String progressKey, String url, String subtitleKey, int playSerial) {
         if (threadPoolGetPlay != null) threadPoolGetPlay.shutdownNow();
         threadPoolGetPlay = Executors.newFixedThreadPool(2);
         Callable<JSONObject> callable = () -> {
@@ -1262,6 +1262,8 @@ public class SourceViewModel extends ViewModel {
                 result.put("key", url);
                 result.put("proKey", progressKey);
                 result.put("subtKey", subtitleKey);
+                // 会话号随结果回传：旧集迟到结果由 PlayFragment 丢弃，不串集
+                result.put("playSerial", playSerial);
                 if (!result.has("flag"))
                     result.put("flag", playFlag);
             }
@@ -1271,10 +1273,23 @@ public class SourceViewModel extends ViewModel {
             Future<JSONObject> future = threadPoolGetPlay.submit(callable);
             try {
                 JSONObject jsonObject = future.get(15, TimeUnit.SECONDS);
+                if (jsonObject == null) {
+                    jsonObject = new JSONObject();
+                    jsonObject.put("playSerial", playSerial);
+                    jsonObject.put("playError", true);
+                }
                 playResult.postValue(jsonObject);
             } catch (Throwable e) {
                 e.printStackTrace();
-                playResult.postValue(null);
+                // 失败也带会话号（旧实现 post null，旧集失败会误杀新集）
+                try {
+                    JSONObject err = new JSONObject();
+                    err.put("playSerial", playSerial);
+                    err.put("playError", true);
+                    playResult.postValue(err);
+                } catch (Throwable ignore) {
+                    playResult.postValue(null);
+                }
             }
         });
     }

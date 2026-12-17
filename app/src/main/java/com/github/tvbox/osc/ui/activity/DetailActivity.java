@@ -1544,7 +1544,8 @@ public class DetailActivity extends BaseActivity {
             enterPictureInPictureMode(params);
             playFragment.getVodController().hideBottom();
             playFragment.getPlayer().postDelayed(() -> {
-                if (!playFragment.getPlayer().isPlaying()) {
+                if (!playFragment.getPlayer().isPlaying()
+                        && !playFragment.getPlayer().isUserPauseIntent()) {
                     playFragment.getVodController().togglePlay();
                 }
             }, 400);

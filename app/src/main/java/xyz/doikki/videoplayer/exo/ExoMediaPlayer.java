@@ -90,6 +90,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     /** 本次 prepare 是否已尝试过兼容轨重选 / 已报过不支持轨错误，避免回调里反复触发 */
     private boolean trackOverrideAttempted = false;
     private boolean unsupportedTrackErrorFired = false;
+    /** SOCKS 全部失败后是否已尝试过一次直连回退 */
+    private boolean directFallbackAttempted = false;
+    /** 纯音频错误保画面恢复是否已尝试（换音轨/禁用音频渲染器），防循环 */
+    private boolean audioOnlyRecoveryAttempted = false;
     /** PlayerView 先于 initPlayer 挂载时暂存，init 后补挂，避免静默丢弃 */
     private PlayerView pendingPlayerView = null;
 
@@ -259,6 +263,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         hasVideoTrack = false;
         trackOverrideAttempted = false;
         unsupportedTrackErrorFired = false;
+        // audioOnlyRecoveryAttempted 不在此清：保画面恢复本身走 prepareAsync，
+        // 清了会让音频错误无限恢复循环；只在出帧成功/reset/release 时清。
         errorCode = 0;
         lastErrorMessage = "";
         mIsPreparing = true;
@@ -271,6 +277,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         // 重播走同一实例 reset() + prepareAsync()：重试计数也要复位，否则重播后第一次出错就直接失败
         retriedTimes = 0;
         progressiveRetryAttempted = false;
+        directFallbackAttempted = false;
+        audioOnlyRecoveryAttempted = false;
         forceProgressiveNext = false;
         socksProxyHost = null;
         socksProxyPort = 0;
@@ -322,7 +330,10 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         mMediaSource = null;
         mTrackSelections = null;
         trackNameProvider = null;
-        pendingPlayerView = null;
+        if (pendingPlayerView != null) {
+            pendingPlayerView.setPlayer(null);
+            pendingPlayerView = null;
+        }
         path = null;
         headers = null;
         videoFrameRendered = false;
@@ -334,6 +345,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         errorCode = 0;
         lastErrorMessage = "";
         progressiveRetryAttempted = false;
+        directFallbackAttempted = false;
+        audioOnlyRecoveryAttempted = false;
         retriedTimes = 0;
         socksProxyHost = null;
         socksProxyPort = 0;
@@ -365,8 +378,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     }
 
     public void setPlayerView(PlayerView view) {
+        if (pendingPlayerView != null && pendingPlayerView != view) {
+            // 旧 PlayerView 解绑，避免它继续持有已释放/已换的 ExoPlayer
+            pendingPlayerView.setPlayer(null);
+        }
         pendingPlayerView = view;
-        if (mMediaPlayer != null && view != null) {
+        if (view != null) {
             view.setPlayer(mMediaPlayer);
         }
     }
@@ -477,6 +494,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 }
             }
             if (selectedGroup == null || selectedIndex < 0) {
+                // (兼容轨重选在 applyVideoTrackOverride 内带上同组全部兼容 rendition，保 ABR)
                 // 全部视频轨不支持时 selector 可能不选轨: 有兼容轨先重选,
                 // 没有则上抛, 不能静默黑屏等看门狗
                 if (compatibleGroup != null && !trackOverrideAttempted
@@ -499,7 +517,8 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             boolean selectedIsDv = isDolbyVision(selectedFormat);
             boolean needReselect = !selectedSupported
                     || (selectedIsDv && compatibleGroup != null
-                    && compatibleGroup.getMediaTrackGroup() != selectedGroup.getMediaTrackGroup());
+                    && (compatibleGroup.getMediaTrackGroup() != selectedGroup.getMediaTrackGroup()
+                    || compatibleIndex != selectedIndex));
             if (needReselect && compatibleGroup != null && !trackOverrideAttempted) {
                 if (applyVideoTrackOverride(compatibleGroup, compatibleIndex)) {
                     trackOverrideAttempted = true;
@@ -543,11 +562,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             TrackGroupArray groups = mapped.getTrackGroups(rendererIndex);
             for (int groupIndex = 0; groupIndex < groups.length; groupIndex++) {
                 if (groups.get(groupIndex) == targetGroup.getMediaTrackGroup()) {
+                    // 同组全部受支持且非 DV 的 rendition 一起放进 override，
+                    // 否则钉死单条 rendition 会杀掉 HLS/DASH 的 ABR 自适应。
+                    java.util.List<Integer> compatible = new java.util.ArrayList<>();
+                    for (int i = 0; i < targetGroup.length; i++) {
+                        if (targetGroup.isTrackSupported(i)
+                                && !isDolbyVision(targetGroup.getTrackFormat(i))) {
+                            compatible.add(i);
+                        }
+                    }
+                    if (compatible.isEmpty()) compatible.add(targetIndex);
+                    int[] trackIndices = new int[compatible.size()];
+                    for (int i = 0; i < compatible.size(); i++) trackIndices[i] = compatible.get(i);
                     DefaultTrackSelector.Parameters.Builder builder =
                             mTrackSelector.getParameters().buildUpon();
                     builder.setRendererDisabled(rendererIndex, false);
                     builder.setSelectionOverride(rendererIndex, groups,
-                            new DefaultTrackSelector.SelectionOverride(groupIndex, targetIndex));
+                            new DefaultTrackSelector.SelectionOverride(groupIndex, trackIndices));
                     mTrackSelector.setParameters(builder);
                     return true;
                 }
@@ -565,6 +596,12 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
     @Override
     public void onRenderedFirstFrame() {
         videoFrameRendered = true;
+        // 已真实出帧证明本线路可用：回补内部重试预算，
+        // 否则长播中几次瞬时错误耗尽预算后，后续错误直接上抛不再自愈。
+        retriedTimes = 0;
+        progressiveRetryAttempted = false;
+        directFallbackAttempted = false;
+        audioOnlyRecoveryAttempted = false;
         // READY 只代表播放器具备播放条件，不代表视频已经真正出首帧。
         // 保留首帧 watchdog，让上层在黑屏时有机会切换渲染方式/解码内核。
         if (!mIsPreparing) notifyRenderingStarted();
@@ -588,6 +625,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 mPlayerEventListener.onPrepared();
                 mIsPreparing = false;
                 // 音频-only 资源没有视频首帧事件，可以在 READY 时视为起播完成。
+                if (!hasVideoTrack) {
+                    retriedTimes = 0;
+                    progressiveRetryAttempted = false;
+                    directFallbackAttempted = false;
+                }
                 if (!hasVideoTrack || videoFrameRendered) notifyRenderingStarted();
             }
             return;
@@ -607,6 +649,83 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
     }
 
+    /**
+     * 内部重试同源：恢复出错前位置，并保留 playWhenReady
+     * （手动暂停时内部重试不得擅自续播，故不用 start() 强开）。
+     */
+    private void retrySameSource() {
+        long position = liveMode ? 0 : getCurrentPosition();
+        boolean playWhenReady = mMediaPlayer != null && mMediaPlayer.getPlayWhenReady();
+        setDataSource(path, headers);
+        prepareAsync();
+        if (mMediaPlayer != null) {
+            if (position > 0) mMediaPlayer.seekTo(position);
+            mMediaPlayer.setPlayWhenReady(playWhenReady);
+        }
+    }
+
+    /**
+     * 纯音频错误（AudioTrack 段）且画面已出：优先换一条受支持音轨，
+     * 没有则禁用音频渲染器保画面无声续播，不为音频问题拆掉正常画面/降级内核。
+     * 只尝试一次，出帧成功后才回补。
+     */
+    @SuppressLint("UnsafeOptInUsageError")
+    private boolean tryRecoverAudioOnlyError() {
+        if (audioOnlyRecoveryAttempted || !hasVideoTrack || !videoFrameRendered
+                || mMediaPlayer == null || mTrackSelector == null) {
+            return false;
+        }
+        MappingTrackSelector.MappedTrackInfo mapped = mTrackSelector.getCurrentMappedTrackInfo();
+        if (mapped == null) return false;
+        int audioRenderer = -1;
+        for (int i = 0; i < mapped.getRendererCount(); i++) {
+            if (mapped.getRendererType(i) == C.TRACK_TYPE_AUDIO) {
+                audioRenderer = i;
+                break;
+            }
+        }
+        if (audioRenderer < 0) return false;
+        audioOnlyRecoveryAttempted = true;
+        try {
+            TrackGroupArray groups = mapped.getTrackGroups(audioRenderer);
+            // 找一条受支持且未选中的替代音轨
+            int altGroup = -1;
+            int altTrack = -1;
+            for (Tracks.Group group : mMediaPlayer.getCurrentTracks().getGroups()) {
+                if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+                for (int gi = 0; gi < groups.length; gi++) {
+                    if (groups.get(gi) != group.getMediaTrackGroup()) continue;
+                    for (int ti = 0; ti < group.length; ti++) {
+                        if (group.isTrackSupported(ti) && !group.isTrackSelected(ti)) {
+                            altGroup = gi;
+                            altTrack = ti;
+                            break;
+                        }
+                    }
+                    if (altGroup >= 0) break;
+                }
+                if (altGroup >= 0) break;
+            }
+            DefaultTrackSelector.Parameters.Builder builder =
+                    mTrackSelector.getParameters().buildUpon();
+            if (altGroup >= 0) {
+                builder.setRendererDisabled(audioRenderer, false);
+                builder.setSelectionOverride(audioRenderer, groups,
+                        new DefaultTrackSelector.SelectionOverride(altGroup, altTrack));
+                Log.w("tag--", "Audio-only error: switch to alternative audio track");
+            } else {
+                builder.setRendererDisabled(audioRenderer, true);
+                Log.w("tag--", "Audio-only error: disable audio renderer, keep video");
+            }
+            mTrackSelector.setParameters(builder);
+            retrySameSource();
+            return true;
+        } catch (RuntimeException e) {
+            Log.w("tag--", "Audio-only recovery failed", e);
+            return false;
+        }
+    }
+
     @Override
     public void onPlayerError(@NonNull PlaybackException error) {
         errorCode = error.errorCode;
@@ -615,6 +734,11 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         Log.e("tag--", "Exo error=" + error.errorCode + " msg=" + lastErrorMessage);
         // 解码/渲染/音轨兼容错误不原地空转重试，立即上抛给 PlayFragment 触发内核降级
         if (PlaybackCompatProfile.isCompatibilityError(errorCode, lastErrorMessage)) {
+            // 纯音频错误先保画面自愈，失败/已尝试过才上抛降级
+            if (PlaybackCompatProfile.isAudioOnlyError(errorCode)
+                    && tryRecoverAudioOnlyError()) {
+                return;
+            }
             if (mPlayerEventListener != null) {
                 mPlayerEventListener.onError(error.errorCode, lastErrorMessage);
             }
@@ -629,9 +753,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             progressiveRetryAttempted = true;
             forceProgressiveNext = true;
             try {
-                setDataSource(path, headers);
-                prepareAsync();
-                start();
+                retrySameSource();
                 return;
             } catch (RuntimeException retryError) {
                 Log.w("tag--", "Progressive source retry failed; continue with proxy fallback", retryError);
@@ -643,9 +765,7 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
                 socksProxyHost = null;
                 socksProxyPort = 0;
                 try {
-                    setDataSource(path, headers);
-                    prepareAsync();
-                    start();
+                    retrySameSource();
                     return;
                 } catch (RuntimeException retryError) {
                     Log.w("tag--", "Exo one-time retry failed", retryError);
@@ -662,13 +782,23 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
             try {
                 socksProxyHost = endpoint.host;
                 socksProxyPort = endpoint.port;
-                setDataSource(path, headers);
-                prepareAsync();
-                start();
+                retrySameSource();
                 return;
             } catch (RuntimeException retryError) {
                 // 坏代理只跳过当前项，不应该阻断后续备用代理。
                 Log.w("tag--", "Skip SOCKS proxy " + endpoint, retryError);
+            }
+        }
+        // SOCKS 全部失败：最后回退直连试一次，不直接判死
+        if (!directFallbackAttempted) {
+            directFallbackAttempted = true;
+            socksProxyHost = null;
+            socksProxyPort = 0;
+            try {
+                retrySameSource();
+                return;
+            } catch (RuntimeException retryError) {
+                Log.w("tag--", "Direct fallback after SOCKS failure failed", retryError);
             }
         }
         socksProxyHost = null;

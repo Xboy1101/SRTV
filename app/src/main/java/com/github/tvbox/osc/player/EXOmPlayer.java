@@ -13,12 +13,9 @@ import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.exoplayer.trackselection.MappingTrackSelector;
-import com.github.tvbox.osc.util.StringUtils;
 import xyz.doikki.videoplayer.exo.ExoMediaPlayer;
 
 public class EXOmPlayer extends ExoMediaPlayer {
-    private String audioId = "";
-    private String subtitleId = "";
 
     public EXOmPlayer(Context context) {
         super(context);
@@ -34,60 +31,57 @@ public class EXOmPlayer extends ExoMediaPlayer {
                     mAppContext.getResources());
         }
         MappingTrackSelector.MappedTrackInfo trackInfo = getTrackSelector().getCurrentMappedTrackInfo();
-        if (trackInfo != null) {
-            getExoSelectedTrack();
-            for (int groupArrayIndex = 0; groupArrayIndex < trackInfo.getRendererCount(); groupArrayIndex++) {
-                TrackGroupArray groupArray = trackInfo.getTrackGroups(groupArrayIndex);
-                for (int groupIndex = 0; groupIndex < groupArray.length; groupIndex++) {
-                    TrackGroup group = groupArray.get(groupIndex);
-                    for (int formatIndex = 0; formatIndex < group.length; formatIndex++) {
-                        Format format = group.getFormat(formatIndex);
-                        if (MimeTypes.isAudio(format.sampleMimeType)) {
-                            String trackName = (data.getAudio().size() + 1) + "：" + trackNameProvider.getTrackName(format) + "[" + format.codecs + "]";
-                            TrackInfoBean t = new TrackInfoBean();
-                            t.name = trackName;
-                            t.language = "";
-                            t.trackId = formatIndex;
-                            t.selected = !StringUtils.isEmpty(audioId) && audioId.equals(format.id);
-                            t.trackGroupId = groupIndex;
-                            t.renderId = groupArrayIndex;
-                            data.addAudio(t);
-                        } else if (MimeTypes.isText(format.sampleMimeType)) {
-                            String trackName = (data.getSubtitle().size() + 1) + "：" + trackNameProvider.getTrackName(format);
-                            TrackInfoBean t = new TrackInfoBean();
-                            t.name = trackName;
-                            t.language = "";
-                            t.trackId = formatIndex;
-                            t.selected = !StringUtils.isEmpty(subtitleId) && subtitleId.equals(format.id);
-                            t.trackGroupId = groupIndex;
-                            t.renderId = groupArrayIndex;
-                            data.addSubtitle(t);
-                        }
+        if (trackInfo == null) return data;
+        // 当前轨道的支持/选中状态按 TrackGroup 身份映射回 mapped 组：
+        // 不支持的轨不进列表（选了也播不了），选中不再靠可能为空/重复的 format.id。
+        java.util.Map<TrackGroup, Tracks.Group> currentGroups =
+                new java.util.IdentityHashMap<>();
+        for (Tracks.Group group : mMediaPlayer.getCurrentTracks().getGroups()) {
+            currentGroups.put(group.getMediaTrackGroup(), group);
+        }
+        int uniqueId = 0;
+        for (int groupArrayIndex = 0; groupArrayIndex < trackInfo.getRendererCount(); groupArrayIndex++) {
+            int rendererType = trackInfo.getRendererType(groupArrayIndex);
+            if (rendererType != C.TRACK_TYPE_AUDIO && rendererType != C.TRACK_TYPE_TEXT) {
+                continue;
+            }
+            TrackGroupArray groupArray = trackInfo.getTrackGroups(groupArrayIndex);
+            for (int groupIndex = 0; groupIndex < groupArray.length; groupIndex++) {
+                TrackGroup group = groupArray.get(groupIndex);
+                Tracks.Group current = currentGroups.get(group);
+                for (int formatIndex = 0; formatIndex < group.length; formatIndex++) {
+                    Format format = group.getFormat(formatIndex);
+                    boolean isAudio = MimeTypes.isAudio(format.sampleMimeType);
+                    boolean isText = MimeTypes.isText(format.sampleMimeType);
+                    if (!isAudio && !isText) continue;
+                    if (current != null && formatIndex < current.length
+                            && !current.isTrackSupported(formatIndex)) {
+                        continue;
+                    }
+                    TrackInfoBean t = new TrackInfoBean();
+                    t.language = format.language != null ? format.language : "";
+                    // trackId 全表唯一（旧实现只用 formatIndex，多组时重复，
+                    // DiffUtil/选中标记会串轨）；真实下标放 formatIndex。
+                    t.trackId = uniqueId++;
+                    t.formatIndex = formatIndex;
+                    t.selected = current != null && formatIndex < current.length
+                            && current.isTrackSelected(formatIndex);
+                    t.trackGroupId = groupIndex;
+                    t.renderId = groupArrayIndex;
+                    if (isAudio) {
+                        t.name = (data.getAudio().size() + 1) + "："
+                                + trackNameProvider.getTrackName(format)
+                                + "[" + format.codecs + "]";
+                        data.addAudio(t);
+                    } else {
+                        t.name = (data.getSubtitle().size() + 1) + "："
+                                + trackNameProvider.getTrackName(format);
+                        data.addSubtitle(t);
                     }
                 }
             }
         }
         return data;
-    }
-
-    @SuppressLint("UnsafeOptInUsageError")
-    private void getExoSelectedTrack() {
-        audioId = "";
-        subtitleId = "";
-        if (mMediaPlayer == null) return;
-        for (Tracks.Group group : mMediaPlayer.getCurrentTracks().getGroups()) {
-            if (!group.isSelected()) continue;
-            for (int trackIndex = 0; trackIndex < group.length; trackIndex++) {
-                if (!group.isTrackSelected(trackIndex)) continue;
-                Format format = group.getTrackFormat(trackIndex);
-                if (MimeTypes.isAudio(format.sampleMimeType)) {
-                    audioId = format.id;
-                }
-                if (MimeTypes.isText(format.sampleMimeType)) {
-                    subtitleId = format.id;
-                }                
-            }
-        }
     }
 
     @SuppressLint("UnsafeOptInUsageError")
@@ -105,8 +99,21 @@ public class EXOmPlayer extends ExoMediaPlayer {
                     }
                 }
             } else {
+                // 边界校验：列表生成后轨道可能已变化（换集/重播），越界直接放弃，
+                // 不能让 SelectionOverride/getTrackGroups 抛错或选错轨。
+                if (videoTrackBean.renderId < 0
+                        || videoTrackBean.renderId >= trackInfo.getRendererCount()) return;
+                int rendererType = trackInfo.getRendererType(videoTrackBean.renderId);
+                if (rendererType != C.TRACK_TYPE_AUDIO
+                        && rendererType != C.TRACK_TYPE_TEXT) return;
                 TrackGroupArray trackGroupArray = trackInfo.getTrackGroups(videoTrackBean.renderId);
-                @SuppressLint("UnsafeOptInUsageError") DefaultTrackSelector.SelectionOverride override = new DefaultTrackSelector.SelectionOverride(videoTrackBean.trackGroupId, videoTrackBean.trackId);
+                if (videoTrackBean.trackGroupId < 0
+                        || videoTrackBean.trackGroupId >= trackGroupArray.length) return;
+                int formatIndex = videoTrackBean.formatIndex >= 0
+                        ? videoTrackBean.formatIndex : videoTrackBean.trackId;
+                if (formatIndex < 0
+                        || formatIndex >= trackGroupArray.get(videoTrackBean.trackGroupId).length) return;
+                @SuppressLint("UnsafeOptInUsageError") DefaultTrackSelector.SelectionOverride override = new DefaultTrackSelector.SelectionOverride(videoTrackBean.trackGroupId, formatIndex);
                 DefaultTrackSelector.Parameters.Builder parametersBuilder = getTrackSelector().buildUponParameters();
                 parametersBuilder.setRendererDisabled(videoTrackBean.renderId, false);
                 parametersBuilder.setSelectionOverride(videoTrackBean.renderId, trackGroupArray, override);
@@ -126,6 +133,15 @@ public class EXOmPlayer extends ExoMediaPlayer {
         timedTextListener = listener;
         if (mMediaPlayer != null && listener != null) {
             mMediaPlayer.addListener(listener);
+        }
+    }
+
+    @Override
+    public void initPlayer() {
+        super.initPlayer();
+        // initPlayer 会新建 ExoPlayer：已登记的字幕监听要重挂到新实例
+        if (mMediaPlayer != null && timedTextListener != null) {
+            mMediaPlayer.addListener(timedTextListener);
         }
     }
 

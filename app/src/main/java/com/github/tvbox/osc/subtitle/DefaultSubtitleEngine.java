@@ -57,6 +57,9 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
     public void setSubtitlePath(final String path) {
         initWorkThread();
         reset();
+        // 捕获发起时的缓存键：加载是异步的，切集后静态键已变，
+        // 旧字幕不能显示到新集、更不能缓存到新集键下串集。
+        final String capturedCacheKey = playSubtitleCacheKey;
         if (TextUtils.isEmpty(path)) {
             Log.w(TAG, "loadSubtitleFromRemote: path is null.");
             return;
@@ -78,9 +81,13 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                     Log.d(TAG, "onSuccess: captions is null.");
                     return;
                 }
-                mSubtitles = new ArrayList<>(captions.values());
-                setSubtitleDelay(SubtitleHelper.getTimeDelay());
-                notifyPrepared();
+                boolean stillCurrent = capturedCacheKey == null
+                        || capturedCacheKey.equals(playSubtitleCacheKey);
+                if (stillCurrent) {
+                    mSubtitles = new ArrayList<>(captions.values());
+                    setSubtitleDelay(SubtitleHelper.getTimeDelay());
+                    notifyPrepared();
+                }
 
                 String subtitlePath = subtitleLoadSuccessResult.subtitlePath;
                 if (subtitlePath.startsWith("http://") || subtitlePath.startsWith("https://")) {
@@ -92,11 +99,11 @@ public class DefaultSubtitleEngine implements SubtitleEngine {
                     String subtitleFile = subtitleFileCacheDir + subtitleLoadSuccessResult.fileName;
                     File cacheSubtitleFile = new File(subtitleFile);
                     boolean writeResult = FileUtils.writeSimple(subtitleLoadSuccessResult.content.getBytes(), cacheSubtitleFile);
-                    if (writeResult && playSubtitleCacheKey != null) {
-                        CacheManager.save(MD5.string2MD5(getPlaySubtitleCacheKey()), subtitleFile);
+                    if (writeResult && capturedCacheKey != null) {
+                        CacheManager.save(MD5.string2MD5(capturedCacheKey), subtitleFile);
                     }
-                } else {
-                    CacheManager.save(MD5.string2MD5(getPlaySubtitleCacheKey()), path);
+                } else if (capturedCacheKey != null) {
+                    CacheManager.save(MD5.string2MD5(capturedCacheKey), path);
                 }
             }
 

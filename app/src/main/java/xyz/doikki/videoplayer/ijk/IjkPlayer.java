@@ -26,7 +26,26 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         IMediaPlayer.OnVideoSizeChangedListener, IjkMediaPlayer.OnNativeInvokeListener {
 
     protected IjkMediaPlayer mMediaPlayer;
+    /** 内置字幕监听：reset/init 换实例后重挂，否则重播后字幕回调丢失 */
+    private IMediaPlayer.OnTimedTextListener mTimedTextListener;
     private int mBufferedPercent;
+
+    public void setOnTimedTextListener(IMediaPlayer.OnTimedTextListener listener) {
+        mTimedTextListener = listener;
+        if (mMediaPlayer != null) mMediaPlayer.setOnTimedTextListener(listener);
+    }
+
+    private void attachAllListeners() {
+        if (mMediaPlayer == null) return;
+        mMediaPlayer.setOnErrorListener(this);
+        mMediaPlayer.setOnCompletionListener(this);
+        mMediaPlayer.setOnInfoListener(this);
+        mMediaPlayer.setOnBufferingUpdateListener(this);
+        mMediaPlayer.setOnPreparedListener(this);
+        mMediaPlayer.setOnVideoSizeChangedListener(this);
+        mMediaPlayer.setOnNativeInvokeListener(this);
+        mMediaPlayer.setOnTimedTextListener(mTimedTextListener);
+    }
     private volatile int lastErrorCode = 0;
     private volatile int lastErrorExtra = 0;
 
@@ -63,13 +82,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         //native日志
         IjkMediaPlayer.native_setLogLevel(VideoViewManager.getConfig().mIsEnableLog ? IjkMediaPlayer.IJK_LOG_INFO : IjkMediaPlayer.IJK_LOG_SILENT);
         setOptions();
-        mMediaPlayer.setOnErrorListener(this);
-        mMediaPlayer.setOnCompletionListener(this);
-        mMediaPlayer.setOnInfoListener(this);
-        mMediaPlayer.setOnBufferingUpdateListener(this);
-        mMediaPlayer.setOnPreparedListener(this);
-        mMediaPlayer.setOnVideoSizeChangedListener(this);
-        mMediaPlayer.setOnNativeInvokeListener(this);
+        attachAllListeners();
     }
 
     @Override
@@ -146,7 +159,8 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
     public void reset() {
         if (mMediaPlayer == null) return;
         mMediaPlayer.reset();
-        mMediaPlayer.setOnVideoSizeChangedListener(this);
+        // native reset 会清掉监听：全部重挂（含字幕），不能只挂 videoSize
+        attachAllListeners();
         setOptions();
     }
 
@@ -170,6 +184,7 @@ public class IjkPlayer extends AbstractPlayer implements IMediaPlayer.OnErrorLis
         // 先保存局部变量并置空字段，旧释放线程不会误放紧接着新建的 player
         final IjkMediaPlayer player = mMediaPlayer;
         mMediaPlayer = null;
+        mTimedTextListener = null;
         if (player == null) return;
         player.setOnErrorListener(null);
         player.setOnCompletionListener(null);

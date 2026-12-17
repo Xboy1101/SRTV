@@ -55,6 +55,9 @@ public class PlayerViewRenderView extends PlayerView implements IRenderView {
     public void attachToPlayer(AbstractPlayer player) {
         if (player instanceof EXOmPlayer) {
             ((EXOmPlayer) player).setPlayerView(this);
+        } else {
+            // 非 Exo 内核不用 PlayerView：解绑旧 ExoPlayer，避免残留画面/持有引用
+            setPlayer(null);
         }
     }
 

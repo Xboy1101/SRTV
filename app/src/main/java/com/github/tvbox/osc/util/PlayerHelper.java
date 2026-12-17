@@ -54,6 +54,15 @@ public class PlayerHelper {
         final int extMode = extensionMode;
         if (forcePlayerType >= 0) playerType = forcePlayerType;
         playerType = availablePlayerType(playerType);
+        if (!PlaybackCompatProfile.isBuiltInPlayer(playerType)) {
+            // 外部播放器类型（MX/Reex/Kodi/VLC）落到内置工厂时不能掉进系统播放器：
+            // 集数数据无效跳过外部调用、或外部调用失败回退时，都用用户最后选的
+            // 内置内核（无则 Exo 硬解）。不改 cfg，下次仍可尝试外部播放器。
+            int fallback = Hawk.get(HawkConfig.PLAY_TYPE, PlaybackCompatProfile.PLAYER_EXO_HW);
+            playerType = PlaybackCompatProfile.isBuiltInPlayer(fallback)
+                    ? availablePlayerType(fallback)
+                    : PlaybackCompatProfile.PLAYER_EXO_HW;
+        }
         renderType = PlaybackCompatProfile.normalizeRenderType(renderType);
         IJKCode codec = ApiConfig.get().getIJKCodec(ijkCode);
         PlayerFactory playerFactory;

@@ -15,7 +15,10 @@ import java.util.Map;
 public final class PlaybackCandidates {
 
     private static final int MAX_LISTS = 8;
-    private static final Map<String, List<Candidate>> LISTS = new LinkedHashMap<>();
+    // accessOrder=true：get/fill 触碰即移到队尾，淘汰先淘汰最久未用的，
+    // 正在播放页使用中的候选不会被新打开的详情页轻易挤掉。
+    private static final Map<String, List<Candidate>> LISTS =
+            new LinkedHashMap<>(16, 0.75f, true);
     private static long counter = 0;
 
     public static final String EXTRA_TOKEN = "candidateToken";

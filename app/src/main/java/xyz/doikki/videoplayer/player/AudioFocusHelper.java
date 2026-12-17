@@ -56,7 +56,8 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
             case AudioManager.AUDIOFOCUS_GAIN://获得焦点
             case AudioManager.AUDIOFOCUS_GAIN_TRANSIENT://暂时获得焦点
                 if (mStartRequested || mPausedForLoss) {
-                    videoView.start();
+                    // 系统恢复走 resume()，尊重手动暂停意图
+                    videoView.resume();
                     mStartRequested = false;
                     mPausedForLoss = false;
                 }
@@ -67,7 +68,7 @@ final class AudioFocusHelper implements AudioManager.OnAudioFocusChangeListener 
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT://焦点暂时丢失
                 if (videoView.isPlaying()) {
                     mPausedForLoss = true;
-                    videoView.pause();
+                    videoView.pauseForLifecycle();
                 }
                 break;
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK://此时需降低音量

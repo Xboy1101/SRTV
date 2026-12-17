@@ -124,7 +124,7 @@ public class PlayActivity extends BaseActivity {
 
             controller().hideBottom();
             player.postDelayed(() -> {
-                if (!player.isPlaying() && controller() != null) {
+                if (!player.isPlaying() && !player.isUserPauseIntent() && controller() != null) {
                     controller().togglePlay();
                 }
             }, 400);

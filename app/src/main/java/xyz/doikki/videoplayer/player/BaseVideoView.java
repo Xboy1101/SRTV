@@ -131,6 +131,60 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
 
     private Handler mHandler;
 
+    /**
+     * 播放会话代际：每次 initPlayer/startPrepare/release 自增。
+     * 回调经带代际的包装监听器进入，旧播放器实例/旧会话的迟到
+     * onError/onCompletion/onInfo 不得误杀或跳过新播放。
+     */
+    private int mPlayerGeneration = 0;
+
+    /** 用户手动暂停意图：生命周期 resume/PiP 延时恢复不得覆盖；显式 start/新起播清除。 */
+    private boolean mUserPauseIntent = false;
+
+    public int getPlayerGeneration() {
+        return mPlayerGeneration;
+    }
+
+    public boolean isUserPauseIntent() {
+        return mUserPauseIntent;
+    }
+
+    /** 给当前播放器绑定带代际+实例身份校验的事件监听器。 */
+    private void bindPlayerEventListener(final AbstractPlayer player) {
+        if (player == null) return;
+        final int generation = mPlayerGeneration;
+        player.setPlayerEventListener(new AbstractPlayer.PlayerEventListener() {
+            private boolean isCurrent() {
+                return player == mMediaPlayer && generation == mPlayerGeneration;
+            }
+
+            @Override
+            public void onError(int code, String msg) {
+                if (isCurrent()) BaseVideoView.this.onError(code, msg);
+            }
+
+            @Override
+            public void onCompletion() {
+                if (isCurrent()) BaseVideoView.this.onCompletion();
+            }
+
+            @Override
+            public void onInfo(int what, int extra) {
+                if (isCurrent()) BaseVideoView.this.onInfo(what, extra);
+            }
+
+            @Override
+            public void onPrepared() {
+                if (isCurrent()) BaseVideoView.this.onPrepared();
+            }
+
+            @Override
+            public void onVideoSizeChanged(int width, int height) {
+                if (isCurrent()) BaseVideoView.this.onVideoSizeChanged(width, height);
+            }
+        });
+    }
+
     public BaseVideoView(@NonNull Context context) {
         this(context, null);
     }
@@ -189,12 +243,20 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void start() {
+        // 显式 start 即用户/业务要求播放，清除手动暂停意图
+        mUserPauseIntent = false;
         if (isInIdleState()
                 || isInStartAbortState()) {
             startPlay();
+        } else if (mCurrentPlayState == STATE_ERROR) {
+            // 错误态 start 不能是死操作：同地址重播并保留最后已知位置
+            replay(false);
+        } else if (mCurrentPlayState == STATE_PLAYBACK_COMPLETED) {
+            replay(true);
         } else if (isInPlaybackState()) {
             startInPlaybackState();
         }
+        // PREPARING：清意图即可，prepared 后自动起播
     }
 
     /**
@@ -256,12 +318,15 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     protected void initPlayer() {
         // 防御：调用方漏 release 时旧实例（解码器+线程）会被直接覆盖泄漏，先释放再建新的
+        mPlayerGeneration++;
         if (mMediaPlayer != null) {
+            // 先摘监听再释放，旧实例释放期回调不进新会话
+            mMediaPlayer.setPlayerEventListener(null);
             mMediaPlayer.release();
             mMediaPlayer = null;
         }
         mMediaPlayer = mPlayerFactory.createPlayer(getContext());
-        mMediaPlayer.setPlayerEventListener(this);
+        bindPlayerEventListener(mMediaPlayer);
         setInitOptions();
         mMediaPlayer.initPlayer();
         setOptions();
@@ -303,6 +368,10 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 开始准备播放（直接播放）
      */
     protected void startPrepare(boolean reset) {
+        // 新会话：代际自增使旧回调/旧 300 错误提示失效，并清掉排队中的旧错误提示
+        mPlayerGeneration++;
+        if (mHandler != null) mHandler.removeMessages(300);
+        bindPlayerEventListener(mMediaPlayer);
         if (reset) {
             mMediaPlayer.reset();
             //重新设置option，media player reset之后，option会失效
@@ -347,9 +416,28 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void pause() {
-        if (isInPlaybackState()
-                && mMediaPlayer.isPlaying()) {
-            mMediaPlayer.pause();
+        // 手动暂停意图先记下：PREPARING/BUFFERING 时即使此刻 pause 无效，
+        // prepared/出帧时也会落实，且生命周期 resume 不得覆盖。
+        mUserPauseIntent = true;
+        pauseInternal();
+    }
+
+    /** 生命周期暂停（切后台/隐藏）：不记手动意图，回到前台可自动 resume。 */
+    public void pauseForLifecycle() {
+        pauseInternal();
+    }
+
+    private void pauseInternal() {
+        if (isInPlaybackState()) {
+            if (mMediaPlayer.isPlaying()) {
+                // 暂停前现取位置，避免之后 saveProgress 存上次轮询的陈旧位置
+                try {
+                    long pos = mMediaPlayer.getCurrentPosition();
+                    if (pos > 0) mCurrentPosition = pos;
+                } catch (Throwable ignore) {
+                }
+                mMediaPlayer.pause();
+            }
             setPlayState(STATE_PAUSED);
             if (mAudioFocusHelper != null && !isMute()) {
                 mAudioFocusHelper.abandonFocus();
@@ -362,6 +450,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      * 继续播放
      */
     public void resume() {
+        // 生命周期/系统恢复：尊重手动暂停意图
+        if (mUserPauseIntent) return;
         if (isInPlaybackState()
                 && !mMediaPlayer.isPlaying()) {
             mMediaPlayer.start();
@@ -380,8 +470,24 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         // 不再被 idle 状态短路：已 initPlayer/addDisplay 但 prepare 失败时
         // 状态仍是 idle，player/renderView 同样要释放
         if (!isInIdleState() || mMediaPlayer != null || mRenderView != null) {
+            // 代际自增+摘监听：释放后旧实例迟到回调一律丢弃
+            mPlayerGeneration++;
+            mUserPauseIntent = false;
+            if (mHandler != null) mHandler.removeMessages(300);
             //释放播放器
             if (mMediaPlayer != null) {
+                // 保存进度前取一次实时位置，避免用陈旧 mCurrentPosition
+                if (isInPlaybackState()) {
+                    try {
+                        long pos = mMediaPlayer.getCurrentPosition();
+                        if (pos > 0) mCurrentPosition = pos;
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                // 释放前先保存进度：保存方还要现取时长做片尾封顶，
+                // 播放器释放后再存只能拿到时长 0、封顶失效。
+                saveProgress();
+                mMediaPlayer.setPlayerEventListener(null);
                 mMediaPlayer.release();
                 mMediaPlayer = null;
             }
@@ -406,8 +512,6 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             }
             //关闭屏幕常亮
             mPlayerContainer.setKeepScreenOn(false);
-            //保存播放进度
-            saveProgress();
             //重置播放进度
             mCurrentPosition = 0;
             mVideoSize[0] = 0;
@@ -460,6 +564,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void replay(boolean resetPosition) {
+        mUserPauseIntent = false;
         if (resetPosition) {
             mCurrentPosition = 0;
         }
@@ -492,7 +597,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
             mCurrentPosition = mMediaPlayer.getCurrentPosition();
             return mCurrentPosition;
         }
-        return 0;
+        // ERROR/PREPARING 时返回最后已知/待 seek 位置，不假装回到 0
+        return mCurrentPosition;
     }
 
     /**
@@ -502,6 +608,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public void seekTo(long pos) {
         if (isInPlaybackState()) {
             mMediaPlayer.seekTo(pos);
+            // 同步记录位置：seek 后立即退出/切集时 saveProgress 不再存 seek 前的旧位置
+            if (pos >= 0) mCurrentPosition = pos;
         }
     }
 
@@ -553,6 +661,20 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         if (mCurrentPosition > 0) {
             seekTo(mCurrentPosition);
         }
+        if (mUserPauseIntent) {
+            // 部分内核在 onPrepared 返回后才真正 start（如系统播放器），
+            // post 到下一轮再落实暂停，避免 pause 在未 start 时抛错/被 start 覆盖。
+            final AbstractPlayer player = mMediaPlayer;
+            final int generation = mPlayerGeneration;
+            post(() -> {
+                if (mUserPauseIntent && player == mMediaPlayer
+                        && generation == mPlayerGeneration && isInPlaybackState()) {
+                    if (mMediaPlayer.isPlaying()) mMediaPlayer.pause();
+                    setPlayState(STATE_PAUSED);
+                    mPlayerContainer.setKeepScreenOn(false);
+                }
+            });
+        }
     }
 
     /**
@@ -571,14 +693,27 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
     public void onInfo(int what, int extra) {
         switch (what) {
             case AbstractPlayer.MEDIA_INFO_BUFFERING_START:
-                setPlayState(STATE_BUFFERING);
+                // 手动暂停时缓冲事件不得覆盖 PAUSED 态
+                if (!mUserPauseIntent && mCurrentPlayState != STATE_PAUSED) {
+                    setPlayState(STATE_BUFFERING);
+                }
                 break;
             case AbstractPlayer.MEDIA_INFO_BUFFERING_END:
-                setPlayState(STATE_BUFFERED);
+                if (!mUserPauseIntent && mCurrentPlayState != STATE_PAUSED) {
+                    setPlayState(STATE_BUFFERED);
+                }
                 break;
             case AbstractPlayer.MEDIA_INFO_RENDERING_START: // 视频/音频开始渲染
-                setPlayState(STATE_PLAYING);
-                mPlayerContainer.setKeepScreenOn(true);
+                if (mUserPauseIntent) {
+                    if (mMediaPlayer != null && mMediaPlayer.isPlaying()) {
+                        mMediaPlayer.pause();
+                    }
+                    setPlayState(STATE_PAUSED);
+                    mPlayerContainer.setKeepScreenOn(false);
+                } else if (mCurrentPlayState != STATE_PAUSED) {
+                    setPlayState(STATE_PLAYING);
+                    mPlayerContainer.setKeepScreenOn(true);
+                }
                 break;
             case AbstractPlayer.MEDIA_INFO_VIDEO_ROTATION_CHANGED:
                 if (mRenderView != null) mRenderView.setVideoRotation(extra);
@@ -597,6 +732,8 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
         if (mHandler != null) {
             Message sendmsg = Message.obtain();
             sendmsg.what = 300;
+            // 携带会话代际：处理方据此丢弃旧会话迟到的错误提示
+            sendmsg.arg1 = mPlayerGeneration;
             sendmsg.obj = msg;
             mHandler.sendMessage(sendmsg);
         }
@@ -607,6 +744,7 @@ public class BaseVideoView<P extends AbstractPlayer> extends FrameLayout
      */
     @Override
     public void onCompletion() {
+        mUserPauseIntent = false;
         mPlayerContainer.setKeepScreenOn(false);
         mCurrentPosition = 0;
         if (mProgressManager != null) {

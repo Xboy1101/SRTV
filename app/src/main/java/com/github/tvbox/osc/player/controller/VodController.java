@@ -228,8 +228,12 @@ public class VodController extends BaseController {
                             } catch (JSONException e) {
                                 e.printStackTrace();
                             }
-                        } else
-                            mHandler.sendEmptyMessageDelayed(1004, 100);
+                        } else if (msg.arg1 < 300) {
+                            // 非播放态最多重排 300 次（约 30 秒覆盖慢起播），
+                            // 否则错误/空闲态下 100ms 无限自循环泄漏主线程
+                            Message retry = mHandler.obtainMessage(1004, msg.arg1 + 1, 0);
+                            mHandler.sendMessageDelayed(retry, 100);
+                        }
                         break;
                     }
                 }

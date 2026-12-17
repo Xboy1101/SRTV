@@ -17,7 +17,6 @@ import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import tv.danmaku.ijk.media.player.IMediaPlayer;
 import tv.danmaku.ijk.media.player.IjkMediaPlayer;
 import tv.danmaku.ijk.media.player.misc.ITrackInfo;
 import tv.danmaku.ijk.media.player.misc.IjkTrackInfo;
@@ -103,7 +102,18 @@ public class IjkmPlayer extends IjkPlayer {
                         String cacheMapPath = cachePath;
                         File cacheFile = new File(cachePath);
                         if (!cacheFile.exists()) cacheFile.mkdirs();
-                        String tmpMd5 = MD5.string2MD5(path);
+                        // 缓存键含 headers：同 URL 不同 Referer/UA/Cookie 是不同资源，
+                        // 只按 URL 缓存会串用旧 headers 拉到的内容。headers 只进哈希不落盘明文。
+                        StringBuilder cacheKey = new StringBuilder(path);
+                        if (headers != null && !headers.isEmpty()) {
+                            java.util.List<String> names = new java.util.ArrayList<>(headers.keySet());
+                            java.util.Collections.sort(names, String.CASE_INSENSITIVE_ORDER);
+                            for (String name : names) {
+                                cacheKey.append('\n').append(name).append('=')
+                                        .append(headers.get(name));
+                            }
+                        }
+                        String tmpMd5 = MD5.string2MD5(cacheKey.toString());
                         cachePath += tmpMd5 + ".file";
                         cacheMapPath += tmpMd5 + ".map";
                         mMediaPlayer.setOption(IjkMediaPlayer.OPT_CATEGORY_FORMAT, "cache_file_path", cachePath);
@@ -216,11 +226,11 @@ public class IjkmPlayer extends IjkPlayer {
     }
 
     public void setTrack(int trackIndex) {
-        if (mMediaPlayer != null) mMediaPlayer.selectTrack(trackIndex);
+        if (mMediaPlayer == null || trackIndex < 0) return;
+        IjkTrackInfo[] info = mMediaPlayer.getTrackInfo();
+        if (info != null && trackIndex >= info.length) return;
+        mMediaPlayer.selectTrack(trackIndex);
     }
-
-    public void setOnTimedTextListener(IMediaPlayer.OnTimedTextListener listener) {
-        if (mMediaPlayer != null) mMediaPlayer.setOnTimedTextListener(listener);
-    }
+    // setOnTimedTextListener 在父类 IjkPlayer：登记后 reset/init 自动重挂
 
 }

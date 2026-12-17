@@ -512,9 +512,16 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        // 回到前台即清掉上一次 onStop 的标记：否则之后从 PiP 放大回全屏时，
+        // onPictureInPictureModeChanged 会误判为关闭小窗而 release 正在播的画面。
+        onStopCalled = false;
         if (mVideoView != null) {
             mVideoView.resume();
         }
+        // 回到前台恢复 UI 计时器（onPause 时已停，避免后台空转）
+        if (tvTime != null) showTime();
+        if (tvNetSpeed != null) showNetSpeed();
+        if (tv_sys_time != null) startSysTimeTicker();
     }
 
     @Override
@@ -527,17 +534,21 @@ public class LivePlayActivity extends BaseActivity {
     @Override
     protected void onPause() {
         super.onPause();
+        // 后台/PiP 时 UI 计时器无可见对象，停掉避免每秒空转持有 Activity
+        mHandler.removeCallbacks(mUpdateTimeRun);
+        mHandler.removeCallbacks(mUpdateNetSpeedRun);
+        mHandler.removeCallbacks(tv_sys_timeRunnable);
         if (mVideoView != null) {
             if (supportsPiPMode()) {
                 if (isInPictureInPictureMode()) {
                     // Continue playback
                     mVideoView.resume();
                 } else {
-                    // Pause playback
-                    mVideoView.pause();
+                    // Pause playback（生命周期暂停，不记手动意图）
+                    mVideoView.pauseForLifecycle();
                 }
             } else {
-                mVideoView.pause();
+                mVideoView.pauseForLifecycle();
             }
         }
     }
@@ -547,11 +558,14 @@ public class LivePlayActivity extends BaseActivity {
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode);
         if (supportsPiPMode()) {
-            if (!isInPictureInPictureMode()) {
+            if (isInPictureInPictureMode()) {
+                // 进入小窗时清标记（个别设备进 PiP 也走 onStop）；
+                // 之后真关闭小窗会再走 onStop 重新置位。
+                onStopCalled = false;
+            } else if (onStopCalled) {
                 // Closed playback
-                if (onStopCalled) {
-                    mVideoView.release();
-                }
+                onStopCalled = false;
+                if (mVideoView != null) mVideoView.release();
             }
         }
     }
@@ -953,11 +967,51 @@ public class LivePlayActivity extends BaseActivity {
         return epgCacheKey("", left).equals(epgCacheKey("", right));
     }
 
+    /** 取消防抖换台的待执行目标：任何手动选台/换线/回看都应覆盖它，不能被它反覆盖。 */
+    private void cancelPendingChannelSwitch() {
+        pendingGroupIndex = -1;
+        pendingChannelIndex = -1;
+        mHandler.removeCallbacks(mPlayPendingChannel);
+    }
+
+    /** 当前播放已死（报错/播完/空闲/中止）或正处回看：同频道点击应重试/回直播，而不是无操作。 */
+    private boolean isCurrentPlaybackDeadOrCatchup() {
+        if (isSHIYI) return true;
+        if (mVideoView == null) return false;
+        int state = mVideoView.getCurrentPlayState();
+        return state == VideoView.STATE_ERROR
+                || state == VideoView.STATE_PLAYBACK_COMPLETED
+                || state == VideoView.STATE_IDLE
+                || state == VideoView.STATE_START_ABORT;
+    }
+
     //节目播放
     private boolean playChannel(int channelGroupIndex, int liveChannelIndex, boolean changeSource) {
-        if ((channelGroupIndex == currentChannelGroupIndex && liveChannelIndex == currentLiveChannelIndex && !changeSource)
-                || (changeSource && currentLiveChannelItem.getSourceNum() == 1)) {
-            showChannelInfo();
+        // 防抖换台的 Runnable 自己调用到这里时 pending 已清，取消是空操作；
+        // 手动操作调用到这里则作废待执行的防抖目标，避免 300ms 后被它换走。
+        cancelPendingChannelSwitch();
+        boolean sameChannel = channelGroupIndex == currentChannelGroupIndex
+                && liveChannelIndex == currentLiveChannelIndex;
+        if (sameChannel && !changeSource) {
+            if (isCurrentPlaybackDeadOrCatchup()) {
+                // 同频道点击重试：重新计数换线次数，从当前线路重新起播（回看时即回直播）
+                if (currentLiveChannelItem != null) {
+                    channelSwitcher.resetForChannel(currentLiveChannelItem.getSourceNum());
+                }
+                startPlayback();
+            } else {
+                showChannelInfo();
+            }
+            return true;
+        }
+        if (changeSource && currentLiveChannelItem != null
+                && currentLiveChannelItem.getSourceNum() == 1) {
+            // 只有一条线路时手动换线无处可换；播放已死/回看中则重试这条线路
+            if (isCurrentPlaybackDeadOrCatchup()) {
+                startPlayback();
+            } else {
+                showChannelInfo();
+            }
             return true;
         }
         if (mVideoView == null) return true;
@@ -979,6 +1033,8 @@ public class LivePlayActivity extends BaseActivity {
     /** 播放当前频道的当前线路（换台、换线共用） */
     private void startPlayback() {
         if (mVideoView == null || currentLiveChannelItem == null) return;
+        // 真正起播即作废防抖待执行目标（如设置里换解码器直走这里）
+        cancelPendingChannelSwitch();
         mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
         mVideoView.release();
         resetCatchupState();
@@ -1001,6 +1057,7 @@ public class LivePlayActivity extends BaseActivity {
                 + ", path=" + liveUri.getPath());
         playStartedAt = android.os.SystemClock.elapsedRealtime();
         playSucceeded = false;
+        liveFrameSeen = false;
         mVideoView.setUrl(liveUrl, setPlayHeaders(liveUrl));
         showChannelInfo();
         mVideoView.start();
@@ -1237,11 +1294,24 @@ public class LivePlayActivity extends BaseActivity {
                         }
                         break;
                     case VideoView.STATE_BUFFERED:
+                        if (liveFrameSeen) {
+                            // 已出帧后的再缓冲结束：取消超时，不重新记成功
+                            mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+                        } else {
+                            // 缓冲结束不等于出帧（可能有声黑屏）：只续排超时，
+                            // 不清失败计数、不记成功线路，等 STATE_PLAYING（渲染开始）
+                            scheduleConnectTimeout();
+                        }
+                        break;
                     case VideoView.STATE_PLAYING:
+                        // 渲染开始才算出帧成功
+                        liveFrameSeen = true;
                         MonetizationManager.get().trackPlaySuccess("live");
                         mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
-                        channelSwitcher.onPlaying();
-                        onLinePlaySuccess();
+                        if (!isSHIYI) {
+                            channelSwitcher.onPlaying();
+                            onLinePlaySuccess();
+                        }
                         break;
                     case VideoView.STATE_ERROR:
                     case VideoView.STATE_PLAYBACK_COMPLETED:
@@ -1256,10 +1326,7 @@ public class LivePlayActivity extends BaseActivity {
                         MonetizationManager.get().trackPlayStart("live");
                         // fall through
                     case VideoView.STATE_BUFFERING:
-                        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
-                        long timeout = LiveChannelSwitcher.timeoutMillis(Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, LiveChannelSwitcher.TIMEOUT_DEFAULT_INDEX));
-                        // 「关」为 0：不做超时换线
-                        if (timeout > 0) mHandler.postDelayed(mConnectTimeoutChangeSourceRun, timeout);
+                        scheduleConnectTimeout();
                         break;
                 }
             }
@@ -1280,11 +1347,24 @@ public class LivePlayActivity extends BaseActivity {
         mVideoView.setProgressManager(null);
     }
 
+    /** 续排连接超时换线（「关」为 0：不做超时换线） */
+    private void scheduleConnectTimeout() {
+        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+        long timeout = LiveChannelSwitcher.timeoutMillis(Hawk.get(HawkConfig.LIVE_CONNECT_TIMEOUT, LiveChannelSwitcher.TIMEOUT_DEFAULT_INDEX));
+        if (timeout > 0) mHandler.postDelayed(mConnectTimeoutChangeSourceRun, timeout);
+    }
+
     /** 当前线路失败（报错或超时）：换下一条线路；全部线路都失败则提示并停在当前频道 */
     private final Runnable mConnectTimeoutChangeSourceRun = new Runnable() {
         @Override
         public void run() {
             if (currentLiveChannelItem == null || mVideoView == null) return;
+            if (isSHIYI) {
+                // 回看失败/超时/播完不算线路失败：不计数不换线，退出回看回直播（同线路）。
+                // 若直播本身也失败，再走下面的正常换线链。
+                startPlayback();
+                return;
+            }
             if (channelSwitcher.onFailure() == LiveChannelSwitcher.FailAction.ALL_FAILED) {
                 LOG.e("Live channel unavailable on all lines: " + currentLiveChannelItem.getChannelName());
                 Toast.makeText(mContext, getString(R.string.live_channel_unavailable), Toast.LENGTH_LONG).show();
@@ -1297,6 +1377,8 @@ public class LivePlayActivity extends BaseActivity {
 
     private long playStartedAt = 0;
     private boolean playSucceeded = false;
+    /** 本次起播是否已收到渲染开始（STATE_PLAYING）；BUFFERED 不算出帧 */
+    private boolean liveFrameSeen = false;
 
     /** 起播成功：记住这条线路，并记录起播耗时供下次排序 */
     private void onLinePlaySuccess() {
@@ -1358,6 +1440,8 @@ public class LivePlayActivity extends BaseActivity {
      */
     private void onEpgItemClick(int position) {
         if (currentLiveChannelItem == null || mVideoView == null) return;
+        // 手动点节目单（回看/回直播）覆盖防抖换台的待执行目标
+        cancelPendingChannelSwitch();
         Epginfo selectedData = epgListAdapter.getItem(position);
         if (selectedData == null) return;
         Date date = selectedEpgDate();
@@ -1370,6 +1454,10 @@ public class LivePlayActivity extends BaseActivity {
             epgListAdapter.setSelectedEpgIndex(position);
             mVideoView.release();
             isSHIYI = false;
+            liveFrameSeen = false;
+            playSucceeded = false;
+            mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
+            playStartedAt = android.os.SystemClock.elapsedRealtime();
             mVideoView.setUrl(liveUrl, setPlayHeaders(liveUrl));
             mVideoView.start();
             epgListAdapter.setShiyiSelection(-1, false, timeFormat.format(date));
@@ -1388,6 +1476,8 @@ public class LivePlayActivity extends BaseActivity {
         mVideoView.release();
         shiyi_time = shiyiStartdate + "-" + shiyiEnddate;
         isSHIYI = true;
+        liveFrameSeen = false;
+        mHandler.removeCallbacks(mConnectTimeoutChangeSourceRun);
         mVideoView.setUrl(LiveCatchup.buildPlayseekUrl(liveUrl, shiyi_time), setPlayHeaders(liveUrl));
         mVideoView.start();
         epgListAdapter.setShiyiSelection(position, true, timeFormat.format(date));
