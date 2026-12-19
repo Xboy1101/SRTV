@@ -1,0 +1,300 @@
+package com.github.tvbox.osc.live.ysp;
+
+import com.github.tvbox.osc.util.LOG;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.Charset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 央视频取流：OTTCN（央视）+ bkliveinfo（卫视）两条链路。
+ *
+ * <p>播放地址缓存 5 分钟；上游接口请求全局节流，相邻两次间隔随机 700~950ms。
+ * 之前央视频源就是被限流打死的，节流别去掉。失败也记 10 秒负缓存，
+ * 播放器连环重试时不会把接口打爆。
+ */
+final class YspLive {
+
+    private static final Charset UTF8 = Charset.forName("UTF-8");
+    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final long FAIL_TTL_MS = 10 * 1000L;
+    private static final Random RANDOM = new Random();
+
+    private static final String Q_UA =
+            "QV%3D1%26PR%3DVIDEO%26PT%3DICNNEWTV%26CHID%3D16243%26RL%3D2400*1080%26VN%3D14.2.0"
+                    + "%26VN_CODE%3D1420009%26SV%3D9%26SI%3D28%26VN_BUILD%3D9%26DV%3Dmarlin"
+                    + "%26MD%3DXD-SDD08-2107%26BD%3DXD-SDD08-2107%26DE%3D%26MF%3DXiaodu"
+                    + "%26HOST_API%3D6%26HOST_VN%3D14.2.0%26HOST_VC%3D1420009%26HOST_VB%3D9"
+                    + "%26TVKPlatform%3D4010603%26AppInfo%3D7.4.2_7420";
+
+    private static final class CacheEntry {
+        List<String> urls;
+        long at;
+        boolean failed;
+    }
+
+    private static final Map<String, CacheEntry> CACHE = new ConcurrentHashMap<>();
+    private static final Object GATE = new Object();
+    private static long lastApiAt = 0;
+
+    private YspLive() {
+    }
+
+    /** 上游接口节流：全局串行，相邻请求间隔随机 700~950ms */
+    private static void throttle() throws InterruptedException {
+        synchronized (GATE) {
+            long wait = lastApiAt + 700 + RANDOM.nextInt(251) - System.currentTimeMillis();
+            if (wait > 0) Thread.sleep(wait);
+            lastApiAt = System.currentTimeMillis();
+        }
+    }
+
+    private static List<String> cached(String cacheKey) {
+        CacheEntry entry = CACHE.get(cacheKey);
+        if (entry == null) return null;
+        long age = System.currentTimeMillis() - entry.at;
+        if (entry.failed) return age < FAIL_TTL_MS ? new ArrayList<String>() : null;
+        return age < CACHE_TTL_MS ? entry.urls : null;
+    }
+
+    private static List<String> store(String cacheKey, List<String> urls) {
+        CacheEntry entry = new CacheEntry();
+        entry.urls = urls;
+        entry.at = System.currentTimeMillis();
+        entry.failed = urls == null || urls.isEmpty();
+        CACHE.put(cacheKey, entry);
+        return entry.failed ? new ArrayList<String>() : urls;
+    }
+
+    static void invalidate(String cacheKey) {
+        CACHE.remove(cacheKey);
+    }
+
+    // ---------------- OTTCN 央视 ----------------
+
+    /** 返回带签名 m3u8 地址列表，失败返回空表 */
+    static List<String> ottUrls(String key) {
+        String cacheKey = "ott:" + key;
+        List<String> hit = cached(cacheKey);
+        if (hit != null) return hit;
+        String[] row = YspChannels.OTT_BY_KEY.get(key);
+        if (row == null) return new ArrayList<>();
+        try {
+            throttle();
+            long cnlid = Long.parseLong(row[1]);
+            YspCrypto.OttCKey k = YspCrypto.ottCKey(cnlid);
+            String guid = YspCrypto.hexLower(YspCrypto.randomBytes(16)).toUpperCase();
+            String flow = guid.substring(0, 8) + "-" + guid.substring(8, 12) + "-"
+                    + guid.substring(12, 16) + "-" + guid.substring(16, 20) + "-"
+                    + guid.substring(20) + "_" + k.tsMs + "_4010603";
+            StringBuilder q = new StringBuilder("https://tv.t002.ottcn.com/getliveinfo/?");
+            param(q, "spptype", "4,5,6,7,8,9,10,11,12");
+            param(q, "format_support", "2");
+            param(q, "spwm", "3");
+            param(q, "appver", "V8.6.995.14200");
+            param(q, "defnpayver", "3");
+            param(q, "randnum", String.valueOf(Math.random()));
+            param(q, "pid", row[2]);
+            param(q, "platform", "4010603");
+            param(q, "encrypt_ver", "4.2");
+            param(q, "livedrm", "8");
+            param(q, "cKey", k.cKey);
+            param(q, "sprichver", "2.0.0");
+            param(q, "ssv", "1");
+            param(q, "abuserid", guid);
+            param(q, "hdcp", "1");
+            param(q, "cnlid", row[1]);
+            param(q, "defnsrc", "1");
+            param(q, "spau", "1");
+            param(q, "net_type", "1");
+            param(q, "defn", "fhd");
+            param(q, "incver", "14200");
+            param(q, "defnswitch", "0");
+            param(q, "spm3u8tag", "16");
+            param(q, "spsrt", "1");
+            param(q, "sprichtype", "smart_speed");
+            param(q, "appid", "1033");
+            param(q, "guid", guid);
+            param(q, "tm", String.valueOf(k.ts));
+            param(q, "cmd", "2");
+            param(q, "caplv", "1");
+            param(q, "flowid", flow);
+            param(q, "timeforhj", String.valueOf(k.tsMs));
+            HttpResult result = httpGet(q.toString(), new String[][]{
+                    {"User-Agent", "qqlive"},
+                    {"single_thread_mode", "1"},
+                    {"Q-UA", Q_UA},
+                    {"Accept", "application/json"},
+            }, 8000);
+            List<String> urls = new ArrayList<>();
+            if (result.code >= 200 && result.code < 300) {
+                JsonObject root = JsonParser.parseString(result.bodyText()).getAsJsonObject();
+                if (root.has("retcode") && root.get("retcode").getAsInt() == 0
+                        && root.has("play_list")) {
+                    JsonArray playList = root.getAsJsonArray("play_list");
+                    if (playList.size() > 0) {
+                        JsonObject first = playList.get(0).getAsJsonObject();
+                        if (first.has("urls")) {
+                            for (JsonElement e : first.getAsJsonArray("urls")) {
+                                urls.add(e.getAsString());
+                            }
+                        }
+                    }
+                }
+            }
+            if (urls.isEmpty()) LOG.e("ysp ott " + key + " no urls, http=" + result.code);
+            return store(cacheKey, urls);
+        } catch (Throwable th) {
+            LOG.e("ysp ott " + key + " failed: " + th.getMessage());
+            return store(cacheKey, null);
+        }
+    }
+
+    // ---------------- bkliveinfo 卫视 ----------------
+
+    /** 返回播放地址列表（playurl 优先），失败返回空表 */
+    static List<String> bkUrls(String key) {
+        String cacheKey = "bk:" + key;
+        List<String> hit = cached(cacheKey);
+        if (hit != null) return hit;
+        String[] row = YspChannels.BK_BY_KEY.get(key);
+        if (row == null) return new ArrayList<>();
+        try {
+            throttle();
+            YspCrypto.BkCKey k = YspCrypto.bkCKey(row[1]);
+            String spvcode = YspCrypto.base64(
+                    "H(30:1080,60:1080|30:1080,60:1080)".getBytes(UTF8));
+            StringBuilder q = new StringBuilder("https://bkliveinfo.ysp.cctv.cn/?");
+            param(q, "atime", "120");
+            param(q, "livepid", row[2]);
+            param(q, "cnlid", row[1]);
+            param(q, "appVer", "V8.22.1035.3031");
+            param(q, "app_version", "300090");
+            param(q, "caplv", "1");
+            param(q, "cmd", "2");
+            param(q, "defn", "fhd");
+            param(q, "device", "iPhone");
+            param(q, "encryptVer", "4.2");
+            param(q, "getpreviewinfo", "0");
+            param(q, "hevclv", "0");
+            param(q, "lang", "zh-Hans_CN");
+            param(q, "livequeue", "0");
+            param(q, "logintype", "1");
+            param(q, "nettype", "1");
+            param(q, "newnettype", "1");
+            param(q, "newplatform", "4330403");
+            param(q, "platform", "4330403");
+            param(q, "sdtfrom", "v3021");
+            param(q, "spacode", "23");
+            param(q, "spaudio", "1");
+            param(q, "spdemuxer", "6");
+            param(q, "spdrm", "2");
+            param(q, "spdynamicrange", "1");
+            param(q, "spflv", "1");
+            param(q, "spflvaudio", "1");
+            param(q, "sphdrfps", "60");
+            param(q, "sphttps", "1");
+            param(q, "spvcode", spvcode);
+            param(q, "spvideo", "4");
+            param(q, "stream", "1");
+            param(q, "system", "1");
+            param(q, "sysver", "ios18.2.1");
+            param(q, "uhd_flag", "0");
+            param(q, "cKey", k.cKey);
+            param(q, "guid", k.guid);
+            param(q, "fntick", String.valueOf(k.ts));
+            param(q, "flowid",
+                    YspCrypto.hexLower(YspCrypto.randomBytes(16)).toUpperCase() + "_4330403");
+            param(q, "playbacktime", "0");
+            HttpResult result = httpGet(q.toString(), new String[][]{
+                    {"User-Agent", "qqlive"},
+                    {"Connection", "Keep-Alive"},
+                    {"Accept", "application/json"},
+            }, 8000);
+            List<String> urls = new ArrayList<>();
+            if (result.code >= 200 && result.code < 300) {
+                String body = result.bodyText();
+                int iret = -1;
+                Matcher m = Pattern.compile("\"iretcode\"\\s*:\\s*(-?\\d+)").matcher(body);
+                if (m.find()) iret = Integer.parseInt(m.group(1));
+                if (iret == 0) {
+                    Matcher play = Pattern.compile("\"playurl\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
+                    if (play.find()) urls.add(play.group(1).replace("\\/", "/"));
+                    Matcher any = Pattern.compile("https?://[^\"'\\s,;]+").matcher(body);
+                    while (any.find()) {
+                        String url = any.group().replace("\\/", "/");
+                        if (url.contains(".cctv.") && !urls.contains(url)) urls.add(url);
+                    }
+                } else {
+                    LOG.e("ysp bk " + key + " iretcode=" + iret);
+                }
+            }
+            if (urls.isEmpty()) LOG.e("ysp bk " + key + " no urls, http=" + result.code);
+            return store(cacheKey, urls);
+        } catch (Throwable th) {
+            LOG.e("ysp bk " + key + " failed: " + th.getMessage());
+            return store(cacheKey, null);
+        }
+    }
+
+    // ---------------- HTTP ----------------
+
+    static final class HttpResult {
+        int code;
+        byte[] body = new byte[0];
+        String finalUrl;
+        String contentType;
+
+        String bodyText() {
+            return new String(body, UTF8);
+        }
+    }
+
+    static HttpResult httpGet(String url, String[][] headers, int readTimeoutMs) throws Exception {
+        return httpGet(url, headers, readTimeoutMs, null);
+    }
+
+    static HttpResult httpGet(String url, String[][] headers, int readTimeoutMs, String range)
+            throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        conn.setConnectTimeout(6000);
+        conn.setReadTimeout(readTimeoutMs);
+        conn.setInstanceFollowRedirects(true);
+        for (String[] h : headers) conn.setRequestProperty(h[0], h[1]);
+        if (range != null && !range.isEmpty()) conn.setRequestProperty("Range", range);
+        HttpResult result = new HttpResult();
+        result.code = conn.getResponseCode();
+        result.finalUrl = conn.getURL().toString();
+        result.contentType = conn.getContentType();
+        InputStream in = result.code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+        if (in != null) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            in.close();
+            result.body = out.toByteArray();
+        }
+        conn.disconnect();
+        return result;
+    }
+
+    private static void param(StringBuilder q, String name, String value) throws Exception {
+        if (q.charAt(q.length() - 1) != '?') q.append('&');
+        q.append(name).append('=').append(URLEncoder.encode(value, "UTF-8"));
+    }
+}

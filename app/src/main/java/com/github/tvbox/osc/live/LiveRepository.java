@@ -39,8 +39,9 @@ import okhttp3.Response;
 /**
  * 直播频道列表的唯一数据来源。
  *
- * <p>来源按优先级合并（本分支不打包任何直播源）：
+ * <p>来源按优先级合并：
  * <ol>
+ *   <li>内置央视 / 卫视源（live.ysp 本地网关，央视 OTTCN + 卫视央视频，不用填配置）；</li>
  *   <li>配置 JSON 自带的 lives：内联列表直接合并；地址形式的下载后合并，带磁盘缓存；</li>
  *   <li>用户单独填写的直播地址（HawkConfig.LIVE_URL，即「关于 → 配置地址」里的直播地址输入框）。</li>
  * </ol>
@@ -48,7 +49,7 @@ import okhttp3.Response;
  * 下次进入直播时重新加载，不会改动正在播放的列表。
  *
  * <p>上游打包了 user_result / verified_live_fallback / live_curated 三份直播源并会在冷启动时
- * 远程覆盖，本分支已全部移除。
+ * 远程覆盖，本分支已全部移除；内置源只有 live.ysp 的央视 / 卫视本地网关。
  */
 public final class LiveRepository {
 
@@ -182,8 +183,13 @@ public final class LiveRepository {
     /** 后台线程：读取并合并所有来源 */
     private List<LiveChannelGroup> buildGroups() {
         List<LiveSourceParser.Entry> entries = new ArrayList<>();
-        // 本分支不打包任何直播源：来源只有三个 —— 配置 JSON 内联的 lives、
-        // 配置里声明的订阅地址、用户在「关于 → 配置地址」里单独填写的直播地址。
+        // 内置央视 / 卫视源排最前：同名频道合并时作默认线，配置源的线路跟在后面。
+        // 网关起不来时 builtinEntries 返回空表，不影响其他来源。
+        try {
+            entries.addAll(com.github.tvbox.osc.live.ysp.YspGateway.builtinEntries());
+        } catch (Throwable th) {
+            LOG.e("builtin ysp live failed: " + th.getMessage());
+        }
         JsonArray inline = configInlineLives;
         if (inline != null) {
             entries.addAll(parseInlineLives(inline));
