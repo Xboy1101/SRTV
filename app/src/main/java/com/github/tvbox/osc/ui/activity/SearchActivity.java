@@ -390,14 +390,23 @@ public class SearchActivity extends BaseActivity {
 
             public void afterTextChanged(Editable s) {
                 keyword = s.toString().trim();
-                if (TextUtils.isEmpty(keyword)) {
+                if (!isAutoSearchable(keyword)) {
+                    // 空或太短（纯字母 1 个）：取消待触发的自动搜索，作废在途一轮，回到历史/热门界面
+                    autoSearchHandler.removeCallbacks(autoSearchRunnable);
+                    ++searchSerial;
+                    lastSearchedKeyword = "";
                     cancel();
                     if (streamFilter != null) streamFilter.destroy();
                     if (searchResultBar != null) searchResultBar.setVisibility(View.GONE);
+                    showSuccess();
                     tv_history.setVisibility(View.VISIBLE);
                     searchTips.setVisibility(View.VISIBLE);
                     llWord.setVisibility(View.VISIBLE);
                     mGridView.setVisibility(View.GONE);
+                } else {
+                    // 边输边搜：停手 AUTO_SEARCH_DEBOUNCE_MS 后自动触发，连续输入只搜最后一版
+                    autoSearchHandler.removeCallbacks(autoSearchRunnable);
+                    autoSearchHandler.postDelayed(autoSearchRunnable, AUTO_SEARCH_DEBOUNCE_MS);
                 }
             }
         });
@@ -819,6 +828,8 @@ public class SearchActivity extends BaseActivity {
         if (video == null) return;
         lastResultOpenAt = now;
         if (view != null) FastClickCheckUtil.check(view);
+        // 点了结果才把这一轮关键词记进历史（自动搜索本身不记；手动搜索已记过，内部去重）
+        if (!TextUtils.isEmpty(searchTitle)) refreshSearchHistory(searchTitle);
         try {
             if (sourceViewModel != null) {
                 pauseRunnable = sourceViewModel.shutdownNow();
@@ -882,14 +893,53 @@ public class SearchActivity extends BaseActivity {
         }
     };
 
+    /** 边输边搜防抖：停手这么久没新输入才自动触发 */
+    private static final long AUTO_SEARCH_DEBOUNCE_MS = 700;
+    private final Handler autoSearchHandler = new Handler(Looper.getMainLooper());
+    /** 最近一轮已触发搜索的关键词，自动搜索据此去重（程序 setText 后又手动 search 的同一词不重复搜） */
+    private String lastSearchedKeyword = "";
+    private final Runnable autoSearchRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing()) return;
+            String kw = keyword == null ? "" : keyword.trim();
+            if (!isAutoSearchable(kw) || kw.equals(lastSearchedKeyword)) return;
+            // 自动搜索不写历史、不闪整屏 loading，结果到了直接进结果区
+            search(kw, false, false);
+        }
+    };
+
+    /** 自动搜索门槛：中文 1 个字起；纯字母（拼音首字母/全拼）至少 2 个，1 个字母结果太泛不搜 */
+    private static boolean isAutoSearchable(String kw) {
+        if (TextUtils.isEmpty(kw)) return false;
+        if (kw.length() >= 2) return true;
+        char c = kw.charAt(0);
+        return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+    }
+
     private void search(String title) {
+        search(title, true, true);
+    }
+
+    private void search(String title, boolean recordHistory, boolean showLoadingUi) {
+        // 手动/自动任一轮触发后，待触发的防抖作废，避免同一词搜两遍
+        autoSearchHandler.removeCallbacks(autoSearchRunnable);
+        lastSearchedKeyword = title;
         // 代际号自增：此后旧一轮的所有结果事件都作废
         final int serial = ++searchSerial;
         // 新一次搜索：先把上一轮节流中的质量记录落盘，再丢弃上一轮标题缓存
         SiteQualityStore.flush();
         EpisodeMatcher.resetSearchCaches();
         cancel();
-        showLoading();
+        if (showLoadingUi) {
+            showLoading();
+        } else {
+            // 自动搜索：键盘和输入框不动，右栏直接切到结果区等结果流式进来
+            showSuccess();
+            tv_history.setVisibility(View.GONE);
+            searchTips.setVisibility(View.GONE);
+            llWord.setVisibility(View.GONE);
+        }
         this.searchTitle = title;
         searchStartAt = SystemClock.elapsedRealtime();
         siteElapsed.clear();
@@ -900,7 +950,8 @@ public class SearchActivity extends BaseActivity {
             streamFilter.reset();
             updateSearchFilterHeader(0, 0, true);
         }
-        refreshSearchHistory(title);
+        // 历史只在手动搜索（或点结果，见 openSearchResultAt）时记，自动搜索不记，免得半截拼音塞满历史
+        if (recordHistory) refreshSearchHistory(title);
         boolean hasTasks = searchResult(serial);
         deadlineHandler.removeCallbacks(deadlineRunnable);
         if (hasTasks) {
@@ -1039,7 +1090,15 @@ public class SearchActivity extends BaseActivity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        // 跳详情/FastSearch 后防抖别在后台触发：它会 cancelTag("search") 误伤那边在途的请求
+        autoSearchHandler.removeCallbacks(autoSearchRunnable);
+    }
+
+    @Override
     protected void onDestroy() {
+        autoSearchHandler.removeCallbacks(autoSearchRunnable);
         super.onDestroy();
         if (streamFilter != null) {
             streamFilter.destroy();
