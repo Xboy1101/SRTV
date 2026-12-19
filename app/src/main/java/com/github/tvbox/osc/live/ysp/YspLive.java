@@ -48,6 +48,8 @@ final class YspLive {
     }
 
     private static final Map<String, CacheEntry> CACHE = new ConcurrentHashMap<>();
+    /** 每频道最近一次取流失败原因，给网关 /diag 和失败响应体用，方便截图定位 */
+    static final Map<String, String> LAST_ERROR = new ConcurrentHashMap<>();
     private static final Object GATE = new Object();
     private static long lastApiAt = 0;
 
@@ -240,12 +242,31 @@ final class YspLive {
                         if (url.contains(".cctv.") && !urls.contains(url)) urls.add(url);
                     }
                 } else {
+                    LAST_ERROR.put(key, "bkliveinfo iretcode=" + iret);
                     LOG.e("ysp bk " + key + " iretcode=" + iret);
                 }
+            } else {
+                LAST_ERROR.put(key, "bkliveinfo http=" + result.code);
             }
-            if (urls.isEmpty()) LOG.e("ysp bk " + key + " no urls, http=" + result.code);
+            if (urls.isEmpty()) {
+                if (!LAST_ERROR.containsKey(key)) {
+                    LAST_ERROR.put(key, "bkliveinfo no playurl http=" + result.code);
+                }
+                LOG.e("ysp bk " + key + " no urls, http=" + result.code);
+            } else {
+                // 照原 APK 排序：hlslive-tx 优先，bktlivecloud 垫底。
+                // playurl 本身可能是 bktlivecloud，清单能拉到但分片常死，
+                // 不排序就会一直用坏的那条，卫视黑屏。
+                java.util.Collections.sort(urls, (a, b) -> {
+                    int ra = a.contains("hlslive-tx") ? 0 : a.contains("bktlivecloud") ? 2 : 1;
+                    int rb = b.contains("hlslive-tx") ? 0 : b.contains("bktlivecloud") ? 2 : 1;
+                    return ra != rb ? ra - rb : a.compareTo(b);
+                });
+                LAST_ERROR.remove(key);
+            }
             return store(cacheKey, urls);
         } catch (Throwable th) {
+            LAST_ERROR.put(key, "bkliveinfo " + th);
             LOG.e("ysp bk " + key + " failed: " + th.getMessage());
             return store(cacheKey, null);
         }
@@ -275,31 +296,43 @@ final class YspLive {
 
     static HttpResult httpGet(String url, String[][] headers, int readTimeoutMs, String range)
             throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-        conn.setConnectTimeout(6000);
-        conn.setReadTimeout(readTimeoutMs);
-        conn.setInstanceFollowRedirects(true);
-        for (String[] h : headers) conn.setRequestProperty(h[0], h[1]);
-        if (range != null && !range.isEmpty()) conn.setRequestProperty("Range", range);
-        HttpResult result = new HttpResult();
-        result.code = conn.getResponseCode();
-        result.finalUrl = conn.getURL().toString();
-        result.contentType = conn.getContentType();
-        result.contentRange = conn.getHeaderField("Content-Range");
-        result.acceptRanges = conn.getHeaderField("Accept-Ranges");
-        result.etag = conn.getHeaderField("ETag");
-        result.lastModified = conn.getHeaderField("Last-Modified");
-        InputStream in = result.code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        if (in != null) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            in.close();
-            result.body = out.toByteArray();
+        // 手动跟重定向（照原 APK n.g）：HttpURLConnection 自动跟随不跨
+        // https<->http 协议，playurl 若 302 到 http CDN 会直接拿到 302 空体，
+        // 清单判定失败、卫视黑屏。手动跟最多 6 跳，头和 Range 每跳都带。
+        String current = url;
+        for (int hop = 0; hop <= 6; hop++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setConnectTimeout(6000);
+            conn.setReadTimeout(readTimeoutMs);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestProperty("Connection", "close");
+            for (String[] h : headers) conn.setRequestProperty(h[0], h[1]);
+            if (range != null && !range.isEmpty()) conn.setRequestProperty("Range", range);
+            HttpResult result = new HttpResult();
+            result.code = conn.getResponseCode();
+            result.finalUrl = current;
+            result.contentType = conn.getContentType();
+            result.contentRange = conn.getHeaderField("Content-Range");
+            result.acceptRanges = conn.getHeaderField("Accept-Ranges");
+            result.etag = conn.getHeaderField("ETag");
+            result.lastModified = conn.getHeaderField("Last-Modified");
+            String location = conn.getHeaderField("Location");
+            InputStream in = result.code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (in != null) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                in.close();
+                result.body = out.toByteArray();
+            }
+            conn.disconnect();
+            if (result.code < 300 || result.code >= 400 || location == null || hop == 6) {
+                return result;
+            }
+            current = new URL(new URL(current), location).toString();
         }
-        conn.disconnect();
-        return result;
+        throw new IllegalStateException("too many redirects");
     }
 
     private static void param(StringBuilder q, String name, String value) throws Exception {
