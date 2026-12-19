@@ -49,8 +49,20 @@ public final class YspGateway extends NanoHTTPD {
             {"Accept", "*/*"},
     };
 
-    /** 改写后播放列表缓存：播放器几秒轮询一次，不能每次都打上游清单 */
-    private static final long PLAYLIST_CACHE_MS = 4000;
+    /**
+     * 改写后播放列表缓存，照原 APK：15 秒内直接给，6 秒后后台刷新，
+     * 30 秒内旧清单先给播放器、刷新在后台跑。之前缓存只有 4 秒且
+     * 同步刷新，播放器轮询 + 失败重试把上游 CDN 打到 403 限流，
+     * 一片卫视清单全 403（真机 diag 实证）。
+     */
+    private static final long PLAYLIST_CACHE_MS = 15000;
+    private static final long BACKGROUND_REFRESH_AFTER_MS = 6000;
+    private static final long STALE_PLAYLIST_MAX_MS = 30000;
+    /** 刷新全失败后的负缓存：20 秒内不再打上游，防失败连环重试放大 */
+    private static final long FAIL_NEGATIVE_MS = 20000;
+    private static final Map<String, Long> PLAYLIST_FAIL_AT = new ConcurrentHashMap<>();
+    private static final java.util.Set<String> REFRESHING =
+            java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
     private static final Map<String, String> PLAYLIST_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Long> PLAYLIST_AT = new ConcurrentHashMap<>();
     /** 首片/分片 RAM 缓存（照原 APK tsCache 简化版），上限条数防爆内存 */
@@ -184,42 +196,93 @@ public final class YspGateway extends NanoHTTPD {
         if (!YspChannels.BK_BY_KEY.containsKey(key)) return text(404, "no channel: " + key);
         String cached = PLAYLIST_CACHE.get(key);
         Long at = PLAYLIST_AT.get(key);
-        if (cached != null && at != null
-                && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) {
+        long age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
+        if (cached != null && age < PLAYLIST_CACHE_MS) {
+            if (age > BACKGROUND_REFRESH_AFTER_MS) triggerBackgroundRefresh(key);
             return playlistResponse(cached);
         }
-        String lastFail = "";
-        for (int attempt = 0; attempt < 2; attempt++) {
-            List<String> urls = YspLive.bkUrls(key);
-            if (urls.isEmpty()) {
-                String err = YspLive.LAST_ERROR.get(key);
-                lastFail = err == null ? "no playurl" : err;
-            }
-            for (String url : urls) {
-                try {
-                    YspLive.HttpResult result = YspLive.httpGet(url, STREAM_HEADERS, 9000);
-                    String body = result.bodyText();
-                    if (result.code == 200 && body.contains("#EXTM3U")) {
-                        String rewritten = rewritePlaylist(body, result.finalUrl);
-                        PLAYLIST_CACHE.put(key, rewritten);
-                        PLAYLIST_AT.put(key, System.currentTimeMillis());
-                        prefetchFirstSegment(body, result.finalUrl);
-                        return playlistResponse(rewritten);
-                    }
-                    lastFail = "playlist http=" + result.code + " host="
-                            + new URL(url).getHost();
-                } catch (Throwable th) {
-                    lastFail = "playlist " + th;
-                }
-            }
-            // 地址过期或被拒：清缓存重新取一次流再试
-            YspLive.invalidate("bk:" + key);
+        if (cached != null && age < STALE_PLAYLIST_MAX_MS) {
+            // 旧清单先给，后台刷新（照原 APK），播放器不卡在同步刷新上
+            triggerBackgroundRefresh(key);
+            return playlistResponse(cached);
         }
-        LOG.e("ysp bk playlist " + key + " failed: " + lastFail);
-        YspLive.LAST_ERROR.put(key, lastFail);
-        // 有旧清单就先给旧的（照原 APK 保留旧清单），别让播放器直接黑屏
+        Long failAt = PLAYLIST_FAIL_AT.get(key);
+        if (failAt != null && System.currentTimeMillis() - failAt < FAIL_NEGATIVE_MS) {
+            if (cached != null) return playlistResponse(cached);
+            String err = YspLive.LAST_ERROR.get(key);
+            return text(502, "no playlist: " + key + " (" + err + ")");
+        }
+        String fresh = refreshPlaylist(key);
+        if (fresh != null) return playlistResponse(fresh);
         if (cached != null) return playlistResponse(cached);
-        return text(502, "no playlist: " + key + " (" + lastFail + ")");
+        String err = YspLive.LAST_ERROR.get(key);
+        return text(502, "no playlist: " + key + " (" + err + ")");
+    }
+
+    private void triggerBackgroundRefresh(final String key) {
+        Long failAt = PLAYLIST_FAIL_AT.get(key);
+        if (failAt != null && System.currentTimeMillis() - failAt < FAIL_NEGATIVE_MS) return;
+        if (!REFRESHING.add(key)) return;
+        Thread thread = new Thread(() -> {
+            try {
+                refreshPlaylist(key);
+            } catch (Throwable ignored) {
+            } finally {
+                REFRESHING.remove(key);
+            }
+        }, "ysp-bk-refresh");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /**
+     * 同步刷新清单：fhd 全部候选地址逐条试（403 就换下一条，照原 APK），
+     * 全挂清缓存重新取一次流再试一轮，还挂降 defn=hd 再试。
+     * 失败原因记全部候选 host=状态码，/diag 一眼看清是哪几台 CDN 拒的。
+     */
+    private String refreshPlaylist(String key) {
+        StringBuilder detail = new StringBuilder();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String hit = tryPlaylistUrls(key, YspLive.bkUrls(key), detail);
+            if (hit != null) return hit;
+            YspLive.invalidate("bk:" + key + ":fhd");
+        }
+        String hit = tryPlaylistUrls(key, YspLive.bkUrls(key, "hd"), detail);
+        if (hit != null) return hit;
+        YspLive.invalidate("bk:" + key + ":hd");
+        String err = detail.length() == 0
+                ? String.valueOf(YspLive.LAST_ERROR.get(key)) : detail.toString();
+        LOG.e("ysp bk playlist " + key + " failed: " + err);
+        YspLive.LAST_ERROR.put(key, err);
+        PLAYLIST_FAIL_AT.put(key, System.currentTimeMillis());
+        return null;
+    }
+
+    private String tryPlaylistUrls(String key, List<String> urls, StringBuilder detail) {
+        for (String url : urls) {
+            try {
+                YspLive.HttpResult result = YspLive.httpGet(url, STREAM_HEADERS, 9000);
+                String body = result.bodyText();
+                if (result.code == 200 && body.contains("#EXTM3U")) {
+                    String rewritten = rewritePlaylist(body, result.finalUrl);
+                    PLAYLIST_CACHE.put(key, rewritten);
+                    PLAYLIST_AT.put(key, System.currentTimeMillis());
+                    PLAYLIST_FAIL_AT.remove(key);
+                    YspLive.LAST_ERROR.remove(key);
+                    prefetchFirstSegment(body, result.finalUrl);
+                    return rewritten;
+                }
+                appendDetail(detail, hostOf(url) + "=" + result.code);
+            } catch (Throwable th) {
+                appendDetail(detail, hostOf(url) + "=" + th.getClass().getSimpleName());
+            }
+        }
+        return null;
+    }
+
+    private static void appendDetail(StringBuilder detail, String item) {
+        if (detail.length() > 0) detail.append(' ');
+        detail.append(item);
     }
 
     private Response playlistResponse(String playlist) {
@@ -362,6 +425,7 @@ public final class YspGateway extends NanoHTTPD {
                 || result.body == null || result.body.length == 0)) {
             int code = result == null ? -1 : result.code;
             LOG.e("ysp seg upstream failed code=" + code + " host=" + hostOf(target));
+            YspLive.LAST_ERROR.put("seg:" + hostOf(target), "code=" + code);
             return text(502, "upstream seg failed code=" + code
                     + " host=" + hostOf(target));
         }

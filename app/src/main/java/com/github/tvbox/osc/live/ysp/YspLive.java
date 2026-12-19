@@ -168,9 +168,13 @@ final class YspLive {
 
     // ---------------- bkliveinfo 卫视 ----------------
 
-    /** 返回播放地址列表（playurl 优先），失败返回空表 */
     static List<String> bkUrls(String key) {
-        String cacheKey = "bk:" + key;
+        return bkUrls(key, "fhd");
+    }
+
+    /** 返回播放地址列表（已排序），失败返回空表。defn 可传 hd 做降级兜底 */
+    static List<String> bkUrls(String key, String defn) {
+        String cacheKey = "bk:" + key + ":" + defn;
         List<String> hit = cached(cacheKey);
         if (hit != null) return hit;
         String[] row = YspChannels.BK_BY_KEY.get(key);
@@ -188,7 +192,7 @@ final class YspLive {
             param(q, "app_version", "300090");
             param(q, "caplv", "1");
             param(q, "cmd", "2");
-            param(q, "defn", "fhd");
+            param(q, "defn", defn);
             param(q, "device", "iPhone");
             param(q, "encryptVer", "4.2");
             param(q, "getpreviewinfo", "0");
