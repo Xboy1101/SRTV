@@ -59,6 +59,31 @@ public final class PlayableStreamFilter {
 
     private static final int PROBE_THREADS = 4;
     private static final int MAX_PROBES_PER_SEARCH = 36;
+    /**
+     * 探测兜底时限：第一批结果到达后这么久仍无一条测通，就通知 UI 回退显示全部结果。
+     * 没有这个兜底时，结果全被扣在探测队列里（最多 36 条、4 线程逐条拉详情+测流），
+     * 慢源/坏源多时几分钟都看不到任何结果，用户只会觉得「搜不出来」。
+     */
+    private static final long PROBE_FALLBACK_MS = 8000;
+    private boolean fallbackFired = false;
+    private final Runnable fallbackRunnable = new Runnable() {
+        @Override
+        public void run() {
+            final int p;
+            final int t;
+            synchronized (PlayableStreamFilter.this) {
+                if (fallbackFired || cancelled.get()) return;
+                p = verifiedItems.size();
+                t = allItems.size();
+                if (p > 0 || t == 0) return;
+                fallbackFired = true;
+            }
+            if (callback != null) {
+                callback.onProgressChanged(p, t, isProbing());
+                callback.onAllFinished(p, t);
+            }
+        }
+    };
     /** 懒探测批大小：先只探排在最前的这么多，全坏再往下探下一批（B5） */
     private static final int PROBE_BATCH = 5;
     private static final int EARLY_STOP_FHD_COUNT = 5;
@@ -168,6 +193,8 @@ public final class PlayableStreamFilter {
         submittedProbes.set(0);
         fhdVerifiedCount.set(0);
         cancelled = new AtomicBoolean(false);
+        fallbackFired = false;
+        mainHandler.removeCallbacks(fallbackRunnable);
         probePool = Executors.newFixedThreadPool(PROBE_THREADS);
     }
 
@@ -207,6 +234,13 @@ public final class PlayableStreamFilter {
             Collections.sort(pendingProbes, PROBE_ORDER);
         }
         pumpProbes();
+        // 第一批结果到达即挂兜底计时（只挂一次）：到时仍无可播就回退显示全部
+        synchronized (this) {
+            if (!fallbackFired && totalAfter > 0 && playableAfter == 0
+                    && !mainHandler.hasCallbacks(fallbackRunnable)) {
+                mainHandler.postDelayed(fallbackRunnable, PROBE_FALLBACK_MS);
+            }
+        }
 
         mainHandler.post(() -> {
             if (!token.get() && callback != null) {
@@ -301,6 +335,12 @@ public final class PlayableStreamFilter {
         if (!searchCompleted || activeProbes.get() > 0 || token.get()) return;
         // 这一批全坏、队列里还有候选：先续探下一批，别急着报「搜完了」
         if (pumpProbes()) return;
+        synchronized (this) {
+            // 兜底已回退显示全部时不再重复回调，避免 UI 二次切模式/弹提示
+            if (fallbackFired) return;
+            fallbackFired = true;
+        }
+        mainHandler.removeCallbacks(fallbackRunnable);
         final int p = getPlayableCount();
         final int t = getTotalCount();
         mainHandler.post(() -> {

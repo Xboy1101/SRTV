@@ -987,7 +987,7 @@ public class SourceViewModel extends ViewModel {
      * type-3 搜索共用池。使用有界线程数和队列，避免异常爬虫不响应中断时
      * cachedThreadPool 无限制创建线程，最终拖垮电视盒子。队列满时快速失败并发完成事件。
      */
-    private static final int TYPE3_SEARCH_THREADS = 8;
+    private static final int TYPE3_SEARCH_THREADS = 12;
     private static final int TYPE3_SEARCH_QUEUE_SIZE = 48;
     private static final ThreadPoolExecutor type3SearchPool = new ThreadPoolExecutor(
             TYPE3_SEARCH_THREADS,

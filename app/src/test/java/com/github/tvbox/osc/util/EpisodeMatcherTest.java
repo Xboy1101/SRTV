@@ -28,6 +28,16 @@ public class EpisodeMatcherTest {
     }
 
     @Test
+    public void pinyinInitialsQueryKeepsChineseResults() {
+        // 电视端拼音首字母搜索：站点按拼音匹配返回中文片名，不能被相关性过滤杀掉
+        assertTrue(EpisodeMatcher.isRelevantSearchResult("XZJCF", "西游记之大圣归来"));
+        assertTrue(EpisodeMatcher.isRelevantSearchResult("CMD", "沉默的真相"));
+        assertTrue(EpisodeMatcher.isRelevantSearchResult("chen mo", "沉默的真相"));
+        // 中文查询仍按包含关系过滤无关结果
+        assertFalse(EpisodeMatcher.isRelevantSearchResult("沉默的真相", "学生会也有洞！"));
+    }
+
+    @Test
     public void buildsDualQueriesForSeasonedSearch() {
         List<String> seasoned = EpisodeMatcher.buildSearchQueries("怪奇物语第二季");
         assertEquals(2, seasoned.size());

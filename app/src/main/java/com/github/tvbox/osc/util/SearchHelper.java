@@ -26,6 +26,18 @@ public class SearchHelper {
         } catch (Exception ignored) {
             
         }
+        // 缓存的勾选表与当前配置对不上（换配置/站点 key 全变了）时，
+        // 交集为空会让所有站点被排除、搜什么都无结果，此时按全选重建。
+        if (mCheckSources != null && !mCheckSources.isEmpty()) {
+            boolean anyMatch = false;
+            for (SourceBean bean : ApiConfig.get().getSourceBeanList()) {
+                if (bean.isSearchable() && mCheckSources.containsKey(bean.getKey())) {
+                    anyMatch = true;
+                    break;
+                }
+            }
+            if (!anyMatch) mCheckSources = null;
+        }
         if (mCheckSources == null || mCheckSources.size() <= 0) {
             if (mCheckSources == null) {
                 mCheckSources = new HashMap < > ();

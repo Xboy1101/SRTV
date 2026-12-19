@@ -861,7 +861,7 @@ public class SearchActivity extends BaseActivity {
     }
 
     /** 与 FastSearchActivity 一致的搜索截止：到时丢弃未开始的任务，不再无限等 */
-    private static final long SEARCH_DEADLINE_MS = 12000;
+    private static final long SEARCH_DEADLINE_MS = 20000;
     private final Handler deadlineHandler = new Handler(Looper.getMainLooper());
     private final Runnable deadlineRunnable = new Runnable() {
         @Override
@@ -936,6 +936,10 @@ public class SearchActivity extends BaseActivity {
             }
         } else if (TextUtils.isEmpty(sKey) || ApiConfig.get().getSource(sKey) == null) {
             searchRequestList.addAll(ApiConfig.get().getSourceBeanList());
+            // 与 FastSearchActivity 一致：高分站点优先派发。搜索池只有 12 线程、
+            // type-3 单站最长占 10 秒，按配置原序派发时排后面的好源根本轮不到就到截止了。
+            Collections.sort(searchRequestList, (a, b) ->
+                    Double.compare(SiteQualityStore.score(b.getKey()), SiteQualityStore.score(a.getKey())));
             SourceBean home = ApiConfig.get().getHomeSourceBean();
             searchRequestList.remove(home);
             searchRequestList.add(0, home);

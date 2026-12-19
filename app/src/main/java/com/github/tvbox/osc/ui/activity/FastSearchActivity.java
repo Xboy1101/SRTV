@@ -95,7 +95,7 @@ public class FastSearchActivity extends BaseActivity {
 
     // 结果排序：先缓冲 1.2 秒再按可播性排序刷新，避免结果边到边跳；总等待最多 12 秒
     private static final long FLUSH_DELAY_MS = 1200;
-    private static final long SEARCH_DEADLINE_MS = 12000;
+    private static final long SEARCH_DEADLINE_MS = 20000;
 
     /**
      * 搜索线程池大小。原来写死 5：121 个站 × 2 个查询挤 5 个线程，

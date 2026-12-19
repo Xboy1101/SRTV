@@ -276,6 +276,11 @@ public final class EpisodeMatcher {
         if (query == null || candidateTitle == null) return false;
         String trimmedQuery = query.trim();
         if (trimmedQuery.isEmpty()) return true;
+        // 纯字母查询（拼音首字母 XZJCF / 全拼）是电视端最常见的输入方式：
+        // 站点按拼音匹配后返回中文片名，片名里不可能包含查询串，
+        // 若仍按包含关系过滤，返回多少就杀多少，表现为「搜不出来」。
+        // 这种查询无法在本地验证相关性，直接信任站点的匹配结果。
+        if (isAsciiLettersQuery(trimmedQuery)) return true;
         TitleKey qk = titleKeyCached(trimmedQuery);
         TitleKey ck = titleKeyCached(candidateTitle);
         if (qk.base.isEmpty() || ck.base.isEmpty()) {
@@ -297,6 +302,20 @@ public final class EpisodeMatcher {
             }
         }
         return true;
+    }
+
+    /** 查询是否全由 ASCII 字母与空格组成（拼音首字母/全拼，如 XZJCF、chen mo）。 */
+    static boolean isAsciiLettersQuery(String query) {
+        boolean hasLetter = false;
+        for (int i = 0; i < query.length(); i++) {
+            char c = query.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+                hasLetter = true;
+            } else if (c != ' ') {
+                return false;
+            }
+        }
+        return hasLetter;
     }
 
     /**
