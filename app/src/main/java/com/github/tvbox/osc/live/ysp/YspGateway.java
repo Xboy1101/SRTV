@@ -7,9 +7,14 @@ import java.io.ByteArrayInputStream;
 import java.net.URL;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -58,17 +63,63 @@ public final class YspGateway extends NanoHTTPD {
     private static final long PLAYLIST_CACHE_MS = 15000;
     private static final long BACKGROUND_REFRESH_AFTER_MS = 6000;
     private static final long STALE_PLAYLIST_MAX_MS = 30000;
-    /** 刷新全失败后的负缓存：20 秒内不再打上游，防失败连环重试放大 */
-    private static final long FAIL_NEGATIVE_MS = 20000;
+    /**
+     * 刷新全失败后的指数退避：首败歇 20 秒，连败翻倍、上限 120 秒，
+     * 成功清零。之前固定 20 秒，CDN 限流期一过就又一轮齐射，
+     * 403 反复横跳；退避让上游有时间把限流放掉。
+     */
+    private static final long FAIL_BACKOFF_BASE_MS = 20000;
+    private static final long FAIL_BACKOFF_MAX_MS = 120000;
     private static final Map<String, Long> PLAYLIST_FAIL_AT = new ConcurrentHashMap<>();
-    private static final java.util.Set<String> REFRESHING =
-            java.util.Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private static final Map<String, Integer> FAIL_STREAK = new ConcurrentHashMap<>();
+    private static final Map<String, Long> BACKOFF_UNTIL = new ConcurrentHashMap<>();
+    /**
+     * 全局熔断：60 秒内 3 个以上不同频道刷新全失败（大面积 403 的样子），
+     * 后台刷新/预取暂停 30 秒，只留用户当前台的同步请求。
+     * 限流是按 IP 的，一个台 403 时其他台的后台请求只会火上浇油。
+     */
+    private static final Map<String, Long> RECENT_FAILS = new ConcurrentHashMap<>();
+    private static volatile long globalCooldownUntil = 0;
+    /** 同频道刷新合并（照原 APK inflight latch）：后来者等先行者，不重复打上游 */
+    private static final Map<String, CountDownLatch> INFLIGHT = new ConcurrentHashMap<>();
     private static final Map<String, String> PLAYLIST_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Long> PLAYLIST_AT = new ConcurrentHashMap<>();
-    /** 首片/分片 RAM 缓存（照原 APK tsCache 简化版），上限条数防爆内存 */
-    private static final int SEG_CACHE_MAX = 48;
-    private static final Map<String, byte[]> SEG_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String, String> SEG_CACHE_TYPE = new ConcurrentHashMap<>();
+    /** 上次成功的清晰度：hd 救回来的台 10 分钟内先试 hd，不再每轮先挨 fhd 的 403 */
+    private static final Map<String, String> LAST_GOOD_DEFN = new ConcurrentHashMap<>();
+    private static final Map<String, Long> LAST_GOOD_DEFN_AT = new ConcurrentHashMap<>();
+    private static final long DEFN_PREF_TTL_MS = 10 * 60 * 1000L;
+    /** 首片预取单飞 + 每台 5 秒节流（照原 APK requestCurrentFirstSegment） */
+    private static final java.util.Set<String> PREFETCHING_SEG =
+            Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private static final Map<String, Long> PREFETCH_SEG_AT = new ConcurrentHashMap<>();
+    /**
+     * 分片 RAM 缓存照原 APK tsCache：LRU + 字节上限 + 5 分钟 TTL。
+     * 之前 48 条满了整表清空，正在播的台首片也一起没了；
+     * LRU 只淘汰最久没用的，当前台的分片留得住。
+     */
+    private static final long SEG_CACHE_MAX_BYTES = 32L * 1024 * 1024;
+    private static final long SEG_CACHE_TTL_MS = 5 * 60 * 1000L;
+
+    private static final class SegEntry {
+        final byte[] body;
+        final String type;
+        final long at;
+
+        SegEntry(byte[] body, String type) {
+            this.body = body;
+            this.type = type;
+            this.at = System.currentTimeMillis();
+        }
+    }
+
+    private static final LinkedHashMap<String, SegEntry> SEG_CACHE =
+            new LinkedHashMap<>(64, 0.75f, true);
+    private static long segCacheBytes = 0;
+    /** 播放计数/当前台：相邻预取和常用台保活靠它 */
+    private static final Map<String, Integer> PLAY_COUNT = new ConcurrentHashMap<>();
+    private static volatile String currentKey = null;
+    private static volatile long lastServeAt = 0;
+    private static volatile boolean keepaliveStarted = false;
 
     private static YspGateway instance;
     private static int port = -1;
@@ -118,6 +169,11 @@ public final class YspGateway extends NanoHTTPD {
                 entries.add(entry(group, name, base + "/bk/" + key + ".m3u8", "央视频"));
             } else {
                 entries.add(entry(group, name, base + "/bk/" + key + ".m3u8", "央视频"));
+                // 卫视备线：原 APK 频道表没有第二套 ID，OTTCN 也只有央视。
+                // 备线走 /bk2/：强制 hd + 重新取址，和主线是真不同的尝试，
+                // 主线 403 黑屏时播放器自动换线过来不用手动；后面还跟着
+                // 配置源同名频道线路（合并顺序），三层兜底。
+                entries.add(entry(group, name, base + "/bk2/" + key + ".m3u8", "央视频HD"));
             }
         }
         return entries;
@@ -143,12 +199,11 @@ public final class YspGateway extends NanoHTTPD {
         try {
             if (session.getUri() != null) uri = session.getUri();
             if (uri.equals("/diag")) {
-                StringBuilder sb = new StringBuilder("ysp gateway diag\n");
-                if (YspLive.LAST_ERROR.isEmpty()) sb.append("no errors recorded\n");
-                for (Map.Entry<String, String> e : YspLive.LAST_ERROR.entrySet()) {
-                    sb.append(e.getKey()).append(": ").append(e.getValue()).append('\n');
-                }
-                return text(200, sb.toString());
+                return text(200, diagText());
+            }
+            if (uri.startsWith("/bk2/")) {
+                String key = uri.substring(5).replace(".m3u8", "").toLowerCase();
+                return bkPlaylistHd(key);
             }
             if (uri.startsWith("/bk/")) {
                 String key = uri.substring(4).replace(".m3u8", "").toLowerCase();
@@ -181,10 +236,40 @@ public final class YspGateway extends NanoHTTPD {
         }
     }
 
+    private String diagText() {
+        StringBuilder sb = new StringBuilder("ysp gateway diag\n");
+        sb.append("current=").append(currentKey)
+                .append(" cooldown=").append(Math.max(0,
+                        (globalCooldownUntil - System.currentTimeMillis()) / 1000)).append("s")
+                .append(" segCache=").append(segCacheBytes / 1024).append("KB\n");
+        if (YspLive.LAST_ERROR.isEmpty()) sb.append("no errors recorded\n");
+        for (Map.Entry<String, String> e : YspLive.LAST_ERROR.entrySet()) {
+            sb.append(e.getKey()).append(": ").append(e.getValue());
+            Integer streak = FAIL_STREAK.get(e.getKey());
+            Long until = BACKOFF_UNTIL.get(e.getKey());
+            if (streak != null) sb.append(" streak=").append(streak);
+            if (until != null) {
+                sb.append(" backoff=")
+                        .append(Math.max(0, (until - System.currentTimeMillis()) / 1000))
+                        .append('s');
+            }
+            sb.append('\n');
+        }
+        return sb.toString();
+    }
+
     /** 央视：302 到带签名地址，播放器直连 CDN 拉列表和分片 */
     private Response ottRedirect(String key) {
+        lastServeAt = System.currentTimeMillis();
         List<String> urls = YspLive.ottUrls(key);
-        if (urls.isEmpty()) return text(502, "no stream: " + key);
+        if (urls.isEmpty()) {
+            // OTTCN 取不到流直接 302 到央视频备线，播放器无感，
+            // 不用等报错再自动换线（换线要重建播放器，慢几秒）。
+            Response fallback = newFixedLengthResponse(Response.Status.REDIRECT,
+                    "text/plain", "");
+            fallback.addHeader("Location", "/bk/" + key + ".m3u8");
+            return fallback;
+        }
         Response response = newFixedLengthResponse(Response.Status.REDIRECT,
                 "text/plain", "");
         response.addHeader("Location", urls.get(0));
@@ -194,6 +279,7 @@ public final class YspGateway extends NanoHTTPD {
     /** 卫视：带头拉播放列表，分片改写成网关代理地址 */
     private Response bkPlaylist(String key) throws Exception {
         if (!YspChannels.BK_BY_KEY.containsKey(key)) return text(404, "no channel: " + key);
+        lastServeAt = System.currentTimeMillis();
         String cached = PLAYLIST_CACHE.get(key);
         Long at = PLAYLIST_AT.get(key);
         long age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
@@ -206,29 +292,59 @@ public final class YspGateway extends NanoHTTPD {
             triggerBackgroundRefresh(key);
             return playlistResponse(cached);
         }
-        Long failAt = PLAYLIST_FAIL_AT.get(key);
-        if (failAt != null && System.currentTimeMillis() - failAt < FAIL_NEGATIVE_MS) {
+        if (inBackoff(key)) {
             if (cached != null) return playlistResponse(cached);
             String err = YspLive.LAST_ERROR.get(key);
             return text(502, "no playlist: " + key + " (" + err + ")");
         }
-        String fresh = refreshPlaylist(key);
+        String fresh = refreshCoalesced(key, true);
         if (fresh != null) return playlistResponse(fresh);
         if (cached != null) return playlistResponse(cached);
         String err = YspLive.LAST_ERROR.get(key);
         return text(502, "no playlist: " + key + " (" + err + ")");
     }
 
+    /**
+     * 卫视备线 /bk2/：强制 hd + 重新取址。主线退避中也允许试一次
+     * （换清晰度换地址是不同尝试），但同一台备线 15 秒内只真打一轮，
+     * 防播放器自动换线连环打。清单缓存和主线共用，成功了主线也受益。
+     */
+    private static final Map<String, Long> BK2_LAST_TRY = new ConcurrentHashMap<>();
+
+    private Response bkPlaylistHd(String key) throws Exception {
+        if (!YspChannels.BK_BY_KEY.containsKey(key)) return text(404, "no channel: " + key);
+        lastServeAt = System.currentTimeMillis();
+        String cached = PLAYLIST_CACHE.get(key);
+        Long at = PLAYLIST_AT.get(key);
+        long age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
+        if (cached != null && age < PLAYLIST_CACHE_MS) return playlistResponse(cached);
+        Long lastTry = BK2_LAST_TRY.get(key);
+        if (lastTry != null && System.currentTimeMillis() - lastTry < 15000) {
+            if (cached != null) return playlistResponse(cached);
+            return text(502, "no playlist hd: " + key);
+        }
+        BK2_LAST_TRY.put(key, System.currentTimeMillis());
+        YspLive.invalidate("bk:" + key + ":hd");
+        String fresh = refreshCoalesced(key, true, "hd");
+        if (fresh != null) return playlistResponse(fresh);
+        if (cached != null) return playlistResponse(cached);
+        String err = YspLive.LAST_ERROR.get(key);
+        return text(502, "no playlist hd: " + key + " (" + err + ")");
+    }
+
+    private static boolean inBackoff(String key) {
+        Long until = BACKOFF_UNTIL.get(key);
+        return until != null && System.currentTimeMillis() < until;
+    }
+
     private void triggerBackgroundRefresh(final String key) {
-        Long failAt = PLAYLIST_FAIL_AT.get(key);
-        if (failAt != null && System.currentTimeMillis() - failAt < FAIL_NEGATIVE_MS) return;
-        if (!REFRESHING.add(key)) return;
+        if (inBackoff(key)) return;
+        if (System.currentTimeMillis() < globalCooldownUntil) return;
+        if (INFLIGHT.containsKey(key)) return;
         Thread thread = new Thread(() -> {
             try {
-                refreshPlaylist(key);
+                refreshCoalesced(key, true);
             } catch (Throwable ignored) {
-            } finally {
-                REFRESHING.remove(key);
             }
         }, "ysp-bk-refresh");
         thread.setDaemon(true);
@@ -236,29 +352,104 @@ public final class YspGateway extends NanoHTTPD {
     }
 
     /**
-     * 同步刷新清单：fhd 全部候选地址逐条试（403 就换下一条，照原 APK），
-     * 全挂清缓存重新取一次流再试一轮，还挂降 defn=hd 再试。
-     * 失败原因记全部候选 host=状态码，/diag 一眼看清是哪几台 CDN 拒的。
+     * 同频道刷新合并：第一个进来的是先行者真刷新，后来者等 latch
+     * （最多 9 秒，照原 APK 冷启动等待）然后直接用新缓存。
+     * 切台预取 + 播放器请求 + 保活刷新撞同一台只打一轮上游。
      */
-    private String refreshPlaylist(String key) {
-        StringBuilder detail = new StringBuilder();
-        for (int attempt = 0; attempt < 2; attempt++) {
-            String hit = tryPlaylistUrls(key, YspLive.bkUrls(key), detail);
-            if (hit != null) return hit;
-            YspLive.invalidate("bk:" + key + ":fhd");
+    private String refreshCoalesced(String key, boolean prefetchSeg) {
+        return refreshCoalesced(key, prefetchSeg, null);
+    }
+
+    private String refreshCoalesced(String key, boolean prefetchSeg, String forceDefn) {
+        CountDownLatch mine = new CountDownLatch(1);
+        CountDownLatch existing = INFLIGHT.putIfAbsent(key, mine);
+        if (existing != null) {
+            try {
+                existing.await(9000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return PLAYLIST_CACHE.get(key);
         }
-        String hit = tryPlaylistUrls(key, YspLive.bkUrls(key, "hd"), detail);
-        if (hit != null) return hit;
-        YspLive.invalidate("bk:" + key + ":hd");
+        try {
+            return refreshPlaylist(key, prefetchSeg, forceDefn);
+        } finally {
+            INFLIGHT.remove(key, mine);
+            mine.countDown();
+        }
+    }
+
+    /**
+     * 同步刷新清单：候选地址逐条试（403 换下一条 CDN），全挂清缓存
+     * 重新取址再试，fhd 全挂降 hd。上次 hd 救回来的台先试 hd。
+     * 全失败记指数退避 + 全局熔断计数；成功清退避、记胜出清晰度。
+     */
+    private String refreshPlaylist(String key, boolean prefetchSeg, String forceDefn) {
+        StringBuilder detail = new StringBuilder();
+        List<String> defns = new ArrayList<>();
+        if (forceDefn != null) {
+            defns.add(forceDefn);
+        } else if ("hd".equals(LAST_GOOD_DEFN.get(key))
+                && System.currentTimeMillis()
+                        - (LAST_GOOD_DEFN_AT.containsKey(key)
+                                ? LAST_GOOD_DEFN_AT.get(key) : 0L) < DEFN_PREF_TTL_MS) {
+            defns.add("hd");
+            defns.add("fhd");
+        } else {
+            defns.add("fhd");
+            defns.add("hd");
+        }
+        for (String defn : defns) {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                String hit = tryPlaylistUrls(key, defn, YspLive.bkUrls(key, defn),
+                        detail, prefetchSeg);
+                if (hit != null) {
+                    FAIL_STREAK.remove(key);
+                    BACKOFF_UNTIL.remove(key);
+                    PLAYLIST_FAIL_AT.remove(key);
+                    RECENT_FAILS.remove(key);
+                    LAST_GOOD_DEFN.put(key, defn);
+                    LAST_GOOD_DEFN_AT.put(key, System.currentTimeMillis());
+                    return hit;
+                }
+                YspLive.invalidate("bk:" + key + ":" + defn);
+                // 第二轮重新取址前歇一下：刚被 403 立刻再打只会续限流
+                if (attempt == 0) sleepQuiet(600);
+            }
+        }
         String err = detail.length() == 0
                 ? String.valueOf(YspLive.LAST_ERROR.get(key)) : detail.toString();
         LOG.e("ysp bk playlist " + key + " failed: " + err);
         YspLive.LAST_ERROR.put(key, err);
-        PLAYLIST_FAIL_AT.put(key, System.currentTimeMillis());
+        long now = System.currentTimeMillis();
+        PLAYLIST_FAIL_AT.put(key, now);
+        int streak = (FAIL_STREAK.containsKey(key) ? FAIL_STREAK.get(key) : 0) + 1;
+        FAIL_STREAK.put(key, streak);
+        long backoff = Math.min(FAIL_BACKOFF_MAX_MS,
+                FAIL_BACKOFF_BASE_MS << Math.min(streak - 1, 3));
+        BACKOFF_UNTIL.put(key, now + backoff);
+        RECENT_FAILS.put(key, now);
+        Iterator<Map.Entry<String, Long>> failIt = RECENT_FAILS.entrySet().iterator();
+        while (failIt.hasNext()) {
+            if (now - failIt.next().getValue() > 60000) failIt.remove();
+        }
+        if (RECENT_FAILS.size() >= 3) {
+            globalCooldownUntil = now + 30000;
+            LOG.e("ysp global cooldown 30s, recent fails=" + RECENT_FAILS.keySet());
+        }
         return null;
     }
 
-    private String tryPlaylistUrls(String key, List<String> urls, StringBuilder detail) {
+    private static void sleepQuiet(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private String tryPlaylistUrls(String key, String defn, List<String> urls,
+                                   StringBuilder detail, boolean prefetchSeg) {
         for (String url : urls) {
             try {
                 YspLive.HttpResult result = YspLive.httpGet(url, STREAM_HEADERS, 9000);
@@ -267,9 +458,9 @@ public final class YspGateway extends NanoHTTPD {
                     String rewritten = rewritePlaylist(body, result.finalUrl);
                     PLAYLIST_CACHE.put(key, rewritten);
                     PLAYLIST_AT.put(key, System.currentTimeMillis());
-                    PLAYLIST_FAIL_AT.remove(key);
                     YspLive.LAST_ERROR.remove(key);
-                    prefetchFirstSegment(body, result.finalUrl);
+                    YspLive.promoteBkUrl(key, defn, url);
+                    if (prefetchSeg) prefetchFirstSegment(key, body, result.finalUrl);
                     return rewritten;
                 }
                 appendDetail(detail, hostOf(url) + "=" + result.code);
@@ -294,21 +485,28 @@ public final class YspGateway extends NanoHTTPD {
 
     /**
      * 首片预取（照原 APK requestCurrentFirstSegment）：清单一出就后台带
-     * 重试拉第一片进缓存。卫视分片 CDN 首拉常 403/502，预取等于先把
-     * 这一下挨掉，播放器来拉时直接命中缓存，起播不黑屏。
+     * 重试拉第一片进缓存，播放器来拉直接命中，起播不黑屏。
+     * 单飞 + 每台 5 秒节流，清单高频刷新不会重复预取同一片。
      */
-    private void prefetchFirstSegment(String playlist, String baseUrl) {
+    private void prefetchFirstSegment(String key, String playlist, String baseUrl) {
         try {
+            long now = System.currentTimeMillis();
+            Long last = PREFETCH_SEG_AT.get(key);
+            if (last != null && now - last < 5000) return;
             for (String line : playlist.split("\n")) {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
                 final String target = resolve(baseUrl, trimmed);
-                if (SEG_CACHE.containsKey(target)) return;
+                if (segCacheGet(target) != null) return;
+                if (!PREFETCHING_SEG.add(key)) return;
+                PREFETCH_SEG_AT.put(key, now);
                 Thread thread = new Thread(() -> {
                     try {
                         YspLive.HttpResult result = fetchSegment(target, null);
                         if (result != null) cacheSegment(target, result);
                     } catch (Throwable ignored) {
+                    } finally {
+                        PREFETCHING_SEG.remove(key);
                     }
                 }, "ysp-prefetch");
                 thread.setDaemon(true);
@@ -319,15 +517,29 @@ public final class YspGateway extends NanoHTTPD {
         }
     }
 
-    private static void cacheSegment(String target, YspLive.HttpResult result) {
-        if (result.code != 200 || result.body == null || result.body.length == 0) return;
-        if (SEG_CACHE.size() >= SEG_CACHE_MAX) {
-            SEG_CACHE.clear();
-            SEG_CACHE_TYPE.clear();
+    private static synchronized SegEntry segCacheGet(String target) {
+        SegEntry entry = SEG_CACHE.get(target);
+        if (entry == null) return null;
+        if (System.currentTimeMillis() - entry.at > SEG_CACHE_TTL_MS) {
+            SEG_CACHE.remove(target);
+            segCacheBytes -= entry.body.length;
+            return null;
         }
-        SEG_CACHE.put(target, result.body);
-        SEG_CACHE_TYPE.put(target,
-                result.contentType == null ? "video/mp2t" : result.contentType);
+        return entry;
+    }
+
+    private static synchronized void cacheSegment(String target, YspLive.HttpResult result) {
+        if (result.code != 200 || result.body == null || result.body.length == 0) return;
+        if (result.body.length > SEG_CACHE_MAX_BYTES) return;
+        SegEntry old = SEG_CACHE.put(target, new SegEntry(result.body,
+                result.contentType == null ? "video/mp2t" : result.contentType));
+        segCacheBytes += result.body.length - (old == null ? 0 : old.body.length);
+        Iterator<Map.Entry<String, SegEntry>> it = SEG_CACHE.entrySet().iterator();
+        while (segCacheBytes > SEG_CACHE_MAX_BYTES && it.hasNext()) {
+            Map.Entry<String, SegEntry> eldest = it.next();
+            segCacheBytes -= eldest.getValue().body.length;
+            it.remove();
+        }
     }
 
     private String rewritePlaylist(String playlist, String baseUrl) throws Exception {
@@ -412,12 +624,10 @@ public final class YspGateway extends NanoHTTPD {
         boolean full = range == null || range.isEmpty()
                 || range.trim().startsWith("bytes=0-");
         if (full) {
-            byte[] hit = SEG_CACHE.get(target);
+            SegEntry hit = segCacheGet(target);
             if (hit != null) {
-                String type = SEG_CACHE_TYPE.get(target);
-                return newFixedLengthResponse(Response.Status.OK,
-                        type == null ? "video/mp2t" : type,
-                        new ByteArrayInputStream(hit), hit.length);
+                return newFixedLengthResponse(Response.Status.OK, hit.type,
+                        new ByteArrayInputStream(hit.body), hit.body.length);
             }
         }
         YspLive.HttpResult result = fetchSegment(target, range);
@@ -454,6 +664,138 @@ public final class YspGateway extends NanoHTTPD {
             response.addHeader("Last-Modified", result.lastModified);
         }
         return response;
+    }
+
+    // ---------------- 预热 / 预取 / 保活（原 APK 没有，优化项） ----------------
+
+    /** 从网关 URL 里认频道 key；不是内置源返回 null */
+    private static String keyOfUrl(String url) {
+        if (url == null || !url.contains("127.0.0.1")) return null;
+        int bk = url.indexOf("/bk/");
+        int bk2 = url.indexOf("/bk2/");
+        String tail = null;
+        if (bk2 >= 0) tail = url.substring(bk2 + 5);
+        else if (bk >= 0) tail = url.substring(bk + 4);
+        else {
+            int slash = url.lastIndexOf('/');
+            if (slash >= 0) tail = url.substring(slash + 1);
+        }
+        if (tail == null) return null;
+        String key = tail.replace(".m3u8", "").toLowerCase();
+        return YspChannels.BK_BY_KEY.containsKey(key) ? key : null;
+    }
+
+    /**
+     * 进直播页/开始播放时调用（LivePlayActivity）：记当前台和播放计数，
+     * 延迟 1.5 秒预取相邻卫视台清单（上下换台秒出），启动保活线程。
+     * 预取只拉清单不拉首片、走合并+退避+熔断，不抢当前台带宽也不打爆上游。
+     */
+    public static void onChannelPlaying(String url) {
+        try {
+            ensureStarted();
+            startKeepalive();
+            String key = keyOfUrl(url);
+            if (key == null) return;
+            currentKey = key;
+            lastServeAt = System.currentTimeMillis();
+            PLAY_COUNT.put(key, PLAY_COUNT.containsKey(key) ? PLAY_COUNT.get(key) + 1 : 1);
+            YspGateway gw = instance;
+            if (gw == null) return;
+            Thread thread = new Thread(() -> {
+                sleepQuiet(1500);
+                if (!key.equals(currentKey)) return;
+                for (String neighbor : neighborsOf(key)) {
+                    if (System.currentTimeMillis() < globalCooldownUntil) return;
+                    if (inBackoff(neighbor)) continue;
+                    Long at = PLAYLIST_AT.get(neighbor);
+                    if (at != null && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) {
+                        continue;
+                    }
+                    gw.refreshCoalesced(neighbor, false);
+                }
+            }, "ysp-neighbor-prefetch");
+            thread.setDaemon(true);
+            thread.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * 上下键翻台防抖期间调用：目标台清单先后台备好，停手起播时直接命中。
+     * 只备清单不记播放计数，快速划过一排台不会挨个真打（合并+缓存年龄挡着）。
+     */
+    public static void onChannelBrowsing(String url) {
+        try {
+            String key = keyOfUrl(url);
+            if (key == null || YspChannels.OTT_BY_KEY.containsKey(key)) return;
+            if (inBackoff(key)) return;
+            Long at = PLAYLIST_AT.get(key);
+            if (at != null && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) return;
+            YspGateway gw = instance;
+            if (gw == null) return;
+            Thread thread = new Thread(() -> gw.refreshCoalesced(key, false),
+                    "ysp-browse-prefetch");
+            thread.setDaemon(true);
+            thread.start();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** BK 表顺序里的相邻卫视台（央视不预取，OTTCN 直连本来就快） */
+    private static List<String> neighborsOf(String key) {
+        List<String> out = new ArrayList<>();
+        String[][] rows = YspChannels.BK;
+        for (int i = 0; i < rows.length; i++) {
+            if (!rows[i][0].equals(key)) continue;
+            if (i > 0 && "卫视".equals(rows[i - 1][4])) out.add(rows[i - 1][0]);
+            if (i + 1 < rows.length && "卫视".equals(rows[i + 1][4])) out.add(rows[i + 1][0]);
+            break;
+        }
+        return out;
+    }
+
+    /**
+     * 保活线程：当前台清单老了后台续上（切回来/长时间看不卡刷新），
+     * 常用台（播过 2 次以上、最多 2 个）清单保持温热。
+     * 5 分钟没人用网关就停手，不在后台无休止打上游。
+     */
+    private static synchronized void startKeepalive() {
+        if (keepaliveStarted) return;
+        keepaliveStarted = true;
+        Thread thread = new Thread(() -> {
+            while (true) {
+                sleepQuiet(20000);
+                try {
+                    YspGateway gw = instance;
+                    if (gw == null) continue;
+                    if (System.currentTimeMillis() - lastServeAt > 5 * 60 * 1000L) continue;
+                    if (System.currentTimeMillis() < globalCooldownUntil) continue;
+                    String cur = currentKey;
+                    if (cur != null && !YspChannels.OTT_BY_KEY.containsKey(cur)) {
+                        Long at = PLAYLIST_AT.get(cur);
+                        if (at == null || System.currentTimeMillis() - at > 10000) {
+                            gw.triggerBackgroundRefresh(cur);
+                        }
+                    }
+                    List<Map.Entry<String, Integer>> frequent =
+                            new ArrayList<>(PLAY_COUNT.entrySet());
+                    frequent.sort((a, b) -> b.getValue() - a.getValue());
+                    int warmed = 0;
+                    for (Map.Entry<String, Integer> e : frequent) {
+                        if (warmed >= 2) break;
+                        if (e.getValue() < 2 || e.getKey().equals(cur)) continue;
+                        if (YspChannels.OTT_BY_KEY.containsKey(e.getKey())) continue;
+                        Long at = PLAYLIST_AT.get(e.getKey());
+                        if (at != null && System.currentTimeMillis() - at < 40000) continue;
+                        gw.triggerBackgroundRefresh(e.getKey());
+                        warmed++;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "ysp-keepalive");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     private Response text(int code, String body) {

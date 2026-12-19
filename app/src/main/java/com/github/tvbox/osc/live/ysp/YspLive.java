@@ -86,10 +86,47 @@ final class YspLive {
         CACHE.remove(cacheKey);
     }
 
+    /**
+     * 同一 cacheKey 的并发取流合并（照原 APK inflight coalesce）：切台预取、
+     * 后台刷新、播放器轮询同时撞上同一频道时，只有一个真去打接口，
+     * 其余等它完成直接用缓存。之前只有节流串行化「开始时刻」，
+     * 并发请求还是会一个接一个真打，403 限流就是这么攒出来的。
+     */
+    private static final Map<String, Object> INFLIGHT_LOCKS = new ConcurrentHashMap<>();
+
+    private static Object lockFor(String cacheKey) {
+        Object lock = INFLIGHT_LOCKS.get(cacheKey);
+        if (lock == null) {
+            Object fresh = new Object();
+            lock = INFLIGHT_LOCKS.putIfAbsent(cacheKey, fresh);
+            if (lock == null) lock = fresh;
+        }
+        return lock;
+    }
+
+    /**
+     * 胜出候选地址置顶（照原 APK bkRefresh 成功后重排 urls）：
+     * 哪条 CDN 这次拉清单成功，下次刷新先试它，不再每轮从排序头
+     * 把 403 的那条先挨一遍。
+     */
+    static void promoteBkUrl(String key, String defn, String winner) {
+        CacheEntry entry = CACHE.get("bk:" + key + ":" + defn);
+        if (entry == null || entry.urls == null || entry.urls.size() < 2) return;
+        synchronized (entry) {
+            if (entry.urls.remove(winner)) entry.urls.add(0, winner);
+        }
+    }
+
     // ---------------- OTTCN 央视 ----------------
 
     /** 返回带签名 m3u8 地址列表，失败返回空表 */
     static List<String> ottUrls(String key) {
+        synchronized (lockFor("ott:" + key)) {
+            return ottUrlsLocked(key);
+        }
+    }
+
+    private static List<String> ottUrlsLocked(String key) {
         String cacheKey = "ott:" + key;
         List<String> hit = cached(cacheKey);
         if (hit != null) return hit;
@@ -174,6 +211,12 @@ final class YspLive {
 
     /** 返回播放地址列表（已排序），失败返回空表。defn 可传 hd 做降级兜底 */
     static List<String> bkUrls(String key, String defn) {
+        synchronized (lockFor("bk:" + key + ":" + defn)) {
+            return bkUrlsLocked(key, defn);
+        }
+    }
+
+    private static List<String> bkUrlsLocked(String key, String defn) {
         String cacheKey = "bk:" + key + ":" + defn;
         List<String> hit = cached(cacheKey);
         if (hit != null) return hit;

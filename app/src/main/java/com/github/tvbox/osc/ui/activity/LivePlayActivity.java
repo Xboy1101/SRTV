@@ -56,6 +56,7 @@ import com.github.tvbox.osc.util.LOG;
 import com.github.tvbox.osc.live.LiveCatchup;
 import com.github.tvbox.osc.live.LiveChannelSwitcher;
 import com.github.tvbox.osc.live.LiveRepository;
+import com.github.tvbox.osc.live.ysp.YspGateway;
 import com.lzy.okgo.OkGo;
 import com.lzy.okgo.callback.StringCallback;
 import com.lzy.okgo.model.Response;
@@ -1056,6 +1057,8 @@ public class LivePlayActivity extends BaseActivity {
                 + ", host=" + liveUri.getHost()
                 + ", path=" + liveUri.getPath());
         playStartedAt = android.os.SystemClock.elapsedRealtime();
+        // 内置央视/卫视源：记当前台、预取相邻台、保活（非内置源内部直接返回）
+        YspGateway.onChannelPlaying(liveUrl);
         playSucceeded = false;
         liveFrameSeen = false;
         mVideoView.setUrl(liveUrl, setPlayHeaders(liveUrl));
@@ -1112,6 +1115,8 @@ public class LivePlayActivity extends BaseActivity {
         if (pendingChannelIndex >= 0 && pendingChannelIndex < channels.size()) {
             updateChannelInfoText(channels.get(pendingChannelIndex));
             showChannelInfo();
+            // 防抖 300ms 里先把目标台清单备好，停手起播直接命中
+            YspGateway.onChannelBrowsing(channels.get(pendingChannelIndex).getUrl());
         }
         mHandler.removeCallbacks(mPlayPendingChannel);
         mHandler.postDelayed(mPlayPendingChannel, CHANNEL_SWITCH_DEBOUNCE_MS);
