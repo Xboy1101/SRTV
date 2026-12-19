@@ -258,6 +258,11 @@ final class YspLive {
         byte[] body = new byte[0];
         String finalUrl;
         String contentType;
+        // 分片 Range 透传要用的响应头，网关原样转发给播放器
+        String contentRange;
+        String acceptRanges;
+        String etag;
+        String lastModified;
 
         String bodyText() {
             return new String(body, UTF8);
@@ -280,6 +285,10 @@ final class YspLive {
         result.code = conn.getResponseCode();
         result.finalUrl = conn.getURL().toString();
         result.contentType = conn.getContentType();
+        result.contentRange = conn.getHeaderField("Content-Range");
+        result.acceptRanges = conn.getHeaderField("Accept-Ranges");
+        result.etag = conn.getHeaderField("ETag");
+        result.lastModified = conn.getHeaderField("Last-Modified");
         InputStream in = result.code >= 400 ? conn.getErrorStream() : conn.getInputStream();
         if (in != null) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();

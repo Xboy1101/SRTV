@@ -108,8 +108,9 @@ public final class YspGateway extends NanoHTTPD {
 
     @Override
     public Response serve(IHTTPSession session) {
-        String uri = session.getUri() == null ? "/" : session.getUri();
+        String uri = "/";
         try {
+            if (session.getUri() != null) uri = session.getUri();
             if (uri.startsWith("/bk/")) {
                 String key = uri.substring(4).replace(".m3u8", "").toLowerCase();
                 return bkPlaylist(key);
@@ -130,8 +131,14 @@ public final class YspGateway extends NanoHTTPD {
             }
             return text(404, "not found");
         } catch (Throwable th) {
-            LOG.e("ysp gateway " + uri + " failed: " + th.getMessage());
-            return text(502, "gateway error");
+            // 网关线程绝不能把异常抛出去：NanoHTTPD 的 send() 在 serve()
+            // 返回之后执行，那边抛 Error 会直接崩掉整个 App。包括 Error
+            // 在内全部兜住，统一回 500 文本让播放器自己换线/重试。
+            try {
+                LOG.e("ysp gateway " + uri + " failed: " + th);
+            } catch (Throwable ignored) {
+            }
+            return text(500, "gateway error");
         }
     }
 
@@ -210,15 +217,47 @@ public final class YspGateway extends NanoHTTPD {
         }
         YspLive.HttpResult result = YspLive.httpGet(target, STREAM_HEADERS, 15000, range);
         String type = result.contentType == null ? "video/mp2t" : result.contentType;
+        byte[] body = result.body == null ? new byte[0] : result.body;
         Response response = newFixedLengthResponse(
-                Response.Status.lookup(result.code), type,
-                new ByteArrayInputStream(result.body), result.body.length);
+                statusFor(result.code), type,
+                new ByteArrayInputStream(body), body.length);
         response.addHeader("Cache-Control", "no-cache");
+        // Range 透传：上游回 206 时必须把 Content-Range 一起给播放器，
+        // 不然播放器不知道这段字节对应文件哪一段，会反复重试甚至判流损坏。
+        if (result.contentRange != null) {
+            response.addHeader("Content-Range", result.contentRange);
+        }
+        if (result.acceptRanges != null) {
+            response.addHeader("Accept-Ranges", result.acceptRanges);
+        }
+        if (result.etag != null) response.addHeader("ETag", result.etag);
+        if (result.lastModified != null) {
+            response.addHeader("Last-Modified", result.lastModified);
+        }
         return response;
     }
 
     private Response text(int code, String body) {
-        return newFixedLengthResponse(Response.Status.lookup(code),
-                "text/plain; charset=utf-8", body);
+        return newFixedLengthResponse(statusFor(code),
+                "text/plain; charset=utf-8", body == null ? "" : body);
+    }
+
+    /**
+     * 状态码映射，永不返回 null。
+     *
+     * <p>NanoHTTPD 2.3.1 的 Status 枚举没有 502 / 504 / 308 / 422 等码，
+     * {@code Status.lookup} 查不到返回 null，塞进 Response 后 send() 时
+     * 抛 {@code Error: Status can't be null}，网关线程直接把整个 App 带崩
+     * （卫视看一会分片上游回 502 就闪退，真机已复现）。查不到就按码段
+     * 归到最接近的枚举值。
+     */
+    static Response.Status statusFor(int code) {
+        Response.Status status = Response.Status.lookup(code);
+        if (status != null) return status;
+        if (code >= 200 && code < 300) return Response.Status.OK;
+        if (code >= 300 && code < 400) return Response.Status.REDIRECT;
+        if (code == 404) return Response.Status.NOT_FOUND;
+        if (code >= 400 && code < 500) return Response.Status.BAD_REQUEST;
+        return Response.Status.INTERNAL_ERROR;
     }
 }
