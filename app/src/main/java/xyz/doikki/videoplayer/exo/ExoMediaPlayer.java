@@ -746,10 +746,17 @@ public class ExoMediaPlayer extends AbstractPlayer implements Player.Listener {
         }
         String proxyServer = Hawk.get(HawkConfig.PROXY_SERVER, "");
         // 先处理错误容器推断：无扩展名直链常被默认识别为 HLS，但真实响应可能是 MP4/TS。
+        // 清单解析失败（3001，如 "Input does not start with the #EXTM3U header"）同理：
+        // 地址标着 .m3u8 或无扩展名被按 HLS 处理，实际回的却是 MP4/FLV 直链时，
+        // HLS 解析器先报清单畸形，渐进式解析本可直接播。仅限从未出帧时回退——
+        // 已出帧说明确是 HLS，中途清单刷新失败应走原重试/换线，不能拆成渐进式。
+        // 源回 HTML/JSON 错误页时渐进式也会快速失败，随后正常上抛换线/换源，不会循环。
         // 此次回退不消耗代理列表的序号；渐进式仍失败时，才继续尝试 SOCKS 备用代理。
         if (!progressiveRetryAttempted
                 && (errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED
-                || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+                || errorCode == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
+                || (errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                    && !videoFrameRendered))) {
             progressiveRetryAttempted = true;
             forceProgressiveNext = true;
             try {

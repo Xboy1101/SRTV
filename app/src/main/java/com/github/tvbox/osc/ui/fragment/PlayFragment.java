@@ -296,7 +296,12 @@ public class PlayFragment extends BaseLazyFragment {
                     // 300 携带播放器会话代际：旧会话迟到的错误提示不得盖回新播放
                     if (msg.arg1 != 0 && mVideoView != null
                             && msg.arg1 != mVideoView.getPlayerGeneration()) return false;
-                    setTip((String)msg.obj, false, true);
+                    String tip = (String) msg.obj;
+                    // 清单畸形（如源回 HTML/JSON 错误页）别把 Exo 英文原文糊脸上
+                    if (tip != null && tip.contains("#EXTM3U")) {
+                        tip = "播放源返回的不是有效视频清单，正在换线/换源";
+                    }
+                    setTip(tip, false, true);
                 }
                 return false;
             }
