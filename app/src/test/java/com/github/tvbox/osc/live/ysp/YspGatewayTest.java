@@ -37,7 +37,10 @@ public class YspGatewayTest {
     @Test
     public void statusForUnknownCodesByRange() {
         assertEquals(NanoHTTPD.Response.Status.OK, YspGateway.statusFor(203));
-        assertEquals(NanoHTTPD.Response.Status.REDIRECT,
+        // 3xx 归 FOUND(302)：REDIRECT 是 301，签名地址过期不能被记死
+        assertEquals(NanoHTTPD.Response.Status.FOUND,
+                YspGateway.statusFor(302));
+        assertEquals(NanoHTTPD.Response.Status.FOUND,
                 YspGateway.statusFor(308));
         assertEquals(NanoHTTPD.Response.Status.BAD_REQUEST,
                 YspGateway.statusFor(422));
@@ -60,6 +63,45 @@ public class YspGatewayTest {
         assertEquals(2, alts.size());
         assertTrue(alts.contains("https://live-dtocnc-cdn.ysp.cctv.cn"));
         assertTrue(alts.contains("https://hlsliveali-cdn.ysp.cctv.cn"));
+    }
+
+    @Test
+    public void segmentCandidatesDedupAndRetryOnce() {
+        String target = "https://a.cdn.example.com/live/seg1.ts";
+        // 没备线：原地址 + 一次重试，不再填满 6 次白等
+        List<String> none = YspGateway.segmentCandidates(target, null);
+        assertEquals(2, none.size());
+        assertEquals(target, none.get(0));
+        assertEquals(target, none.get(1));
+        // 有备线：去重后逐个换 origin，最多 6 个
+        List<String> alts = YspGateway.segmentCandidates(target, Arrays.asList(
+                "https://b.cdn.example.com",
+                "https://b.cdn.example.com",
+                "https://a.cdn.example.com"));
+        assertEquals(2, alts.size());
+        assertEquals("https://b.cdn.example.com/live/seg1.ts", alts.get(1));
+    }
+
+    @Test
+    public void rangeIsNotFullRequest() {
+        assertTrue(YspGateway.isFullRequest(null));
+        assertTrue(YspGateway.isFullRequest(""));
+        assertTrue(YspGateway.isFullRequest("  "));
+        assertFalse(YspGateway.isFullRequest("bytes=0-"));
+        assertFalse(YspGateway.isFullRequest("bytes=0-999"));
+        assertFalse(YspGateway.isFullRequest("bytes=1000-"));
+    }
+
+    @Test
+    public void publicUrlAllowedBlocksPrivate() {
+        assertTrue(YspLive.publicUrlAllowed("https://hlslive-tx-cdn.ysp.cctv.cn/a.ts"));
+        assertTrue(YspLive.publicUrlAllowed("http://1.2.3.4/a.ts"));
+        assertFalse(YspLive.publicUrlAllowed("http://127.0.0.1:8767/diag"));
+        assertFalse(YspLive.publicUrlAllowed("http://10.10.10.160/a.ts"));
+        assertFalse(YspLive.publicUrlAllowed("http://192.168.1.1/a.ts"));
+        assertFalse(YspLive.publicUrlAllowed("http://172.16.0.1/a.ts"));
+        assertFalse(YspLive.publicUrlAllowed("http://localhost/a.ts"));
+        assertFalse(YspLive.publicUrlAllowed("file:///etc/passwd"));
     }
 
     @Test

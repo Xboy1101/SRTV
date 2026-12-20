@@ -68,6 +68,13 @@ public final class YspGateway extends NanoHTTPD {
     private static final long BACKGROUND_REFRESH_AFTER_MS = 6000;
     private static final long STALE_PLAYLIST_MAX_MS = 30000;
     /**
+     * 旧清单兜底上限：刷新全失败/退避中也只给 2 分钟内的旧清单。
+     * 之前无上限，上游持续挂时播放器一直拿到过期清单（分片早失效），
+     * 清单请求却回 200，自动换线不触发，卡死在这一条线上。
+     * 超过上限回 502，播放器立刻换备线/配置源。
+     */
+    private static final long BK_STALE_MAX_MS = 120000;
+    /**
      * 刷新全失败后的指数退避：首败歇 20 秒，连败翻倍、上限 120 秒，
      * 成功清零。之前固定 20 秒，CDN 限流期一过就又一轮齐射，
      * 403 反复横跳；退避让上游有时间把限流放掉。
@@ -95,13 +102,19 @@ public final class YspGateway extends NanoHTTPD {
      * 合并缓存，切台命中缓存秒出，CDN 只承受网关一份请求。
      */
     private static final long OTT_PLAYLIST_CACHE_MS = 4000;
+    /** 央视旧清单兜底上限，理由同卫视 BK_STALE_MAX_MS，超了走 302 备线 */
+    private static final long OTT_STALE_MAX_MS = 60000;
+    /** 央视清单刷新失败后歇 15 秒再试，防播放器轮询每轮都真打 CDN */
+    private static final long OTT_FAIL_THROTTLE_MS = 15000;
     private static final Map<String, String> OTT_PLAYLIST_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Long> OTT_PLAYLIST_AT = new ConcurrentHashMap<>();
+    private static final Map<String, Long> OTT_FAIL_AT = new ConcurrentHashMap<>();
     /**
      * 卫视 backurl 备线 origin（照 ds 5.2.5 altHosts）：上次刷新成功时
      * 候选地址里除胜出者外、路径首段相同的其它 CDN origin。
      * 分片在主线 CDN 上 403/502 时换 origin 拼同一路径重试，
-     * 不用等清单刷新或播放器换线。key 是频道 key。
+     * 不用等清单刷新或播放器换线。key 是「频道|清晰度」，
+     * FHD/HD 的备线 origin 不能串用（清单路径/签名都不同）。
      */
     private static final Map<String, List<String>> BK_ALT_ORIGINS = new ConcurrentHashMap<>();
     /** 上次成功的清晰度：hd 救回来的台 10 分钟内先试 hd，不再每轮先挨 fhd 的 403 */
@@ -238,7 +251,10 @@ public final class YspGateway extends NanoHTTPD {
                         u.get(0).replace('_', '+').replace('-', '/')), UTF8);
                 List<String> k = params.get("k");
                 String segKey = k == null || k.isEmpty() ? null : k.get(0);
-                return segment(target, session.getHeaders().get("range"), segKey);
+                List<String> d = params.get("d");
+                String segDefn = d == null || d.isEmpty() ? null : d.get(0);
+                if (!"fhd".equals(segDefn) && !"hd".equals(segDefn)) segDefn = null;
+                return segment(target, session.getHeaders().get("range"), segKey, segDefn);
             }
             Matcher matcher = OTT_PATH.matcher(uri);
             if (matcher.matches()) {
@@ -267,9 +283,14 @@ public final class YspGateway extends NanoHTTPD {
                 .append(" segCache=").append(segCacheBytes / 1024).append("KB")
                 .append(" bkAltOrigins=").append(BK_ALT_ORIGINS.size())
                 .append(" ottPlCache=").append(OTT_PLAYLIST_CACHE.size()).append('\n');
-        if (currentKey != null && BK_ALT_ORIGINS.containsKey(currentKey)) {
-            sb.append(currentKey).append(" backurl origins=")
-                    .append(BK_ALT_ORIGINS.get(currentKey)).append('\n');
+        if (currentKey != null) {
+            for (String defn : new String[]{"fhd", "hd"}) {
+                List<String> origins = BK_ALT_ORIGINS.get(currentKey + "|" + defn);
+                if (origins != null && !origins.isEmpty()) {
+                    sb.append(currentKey).append('/').append(defn)
+                            .append(" backurl origins=").append(origins).append('\n');
+                }
+            }
         }
         if (YspLive.LAST_ERROR.isEmpty()) sb.append("no errors recorded\n");
         for (Map.Entry<String, String> e : YspLive.LAST_ERROR.entrySet()) {
@@ -297,15 +318,25 @@ public final class YspGateway extends NanoHTTPD {
         lastServeAt = System.currentTimeMillis();
         String cached = OTT_PLAYLIST_CACHE.get(key);
         Long at = OTT_PLAYLIST_AT.get(key);
-        if (cached != null && at != null
-                && System.currentTimeMillis() - at < OTT_PLAYLIST_CACHE_MS) {
+        long age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
+        if (cached != null && age < OTT_PLAYLIST_CACHE_MS) {
             return playlistResponse(cached);
         }
-        String fresh = ottRefreshCoalesced(key);
-        if (fresh != null) return playlistResponse(fresh);
-        if (cached != null) return playlistResponse(cached);
+        Long failAt = OTT_FAIL_AT.get(key);
+        boolean throttled = failAt != null
+                && System.currentTimeMillis() - failAt < OTT_FAIL_THROTTLE_MS;
+        if (!throttled) {
+            String fresh = ottRefreshCoalesced(key);
+            if (fresh != null) return playlistResponse(fresh);
+            cached = OTT_PLAYLIST_CACHE.get(key);
+            at = OTT_PLAYLIST_AT.get(key);
+            age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
+        }
+        if (cached != null && age < OTT_STALE_MAX_MS) return playlistResponse(cached);
         List<String> urls = YspLive.ottUrls(key);
-        Response response = newFixedLengthResponse(Response.Status.REDIRECT,
+        // FOUND 是 302；REDIRECT 在 NanoHTTPD 里是 301 永久跳转，
+        // 签名地址会过期，不能让播放器/中间缓存把旧地址记死
+        Response response = newFixedLengthResponse(Response.Status.FOUND,
                 "text/plain", "");
         // OTTCN 取不到流直接 302 到央视频备线，不用等报错再自动换线
         // （换线要重建播放器，慢几秒）。
@@ -325,7 +356,11 @@ public final class YspGateway extends NanoHTTPD {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            return OTT_PLAYLIST_CACHE.get(key);
+            String waited = OTT_PLAYLIST_CACHE.get(key);
+            Long waitedAt = OTT_PLAYLIST_AT.get(key);
+            return waited != null && waitedAt != null
+                    && System.currentTimeMillis() - waitedAt < OTT_STALE_MAX_MS
+                    ? waited : null;
         }
         try {
             // 等锁期间别人可能刚刷完
@@ -344,7 +379,9 @@ public final class YspGateway extends NanoHTTPD {
 
     private String ottRefreshPlaylist(String key) {
         StringBuilder detail = new StringBuilder();
-        for (String url : YspLive.ottUrls(key)) {
+        List<String> urls = YspLive.ottUrls(key);
+        int authFails = 0;
+        for (String url : urls) {
             try {
                 // 拉清单只带 UA（照 ds 5.2.5），多带 Referer 反而可能被拒
                 YspLive.HttpResult result = YspLive.httpGet(url,
@@ -355,9 +392,11 @@ public final class YspGateway extends NanoHTTPD {
                     String absolutized = absolutizePlaylist(body, result.finalUrl);
                     OTT_PLAYLIST_CACHE.put(key, absolutized);
                     OTT_PLAYLIST_AT.put(key, System.currentTimeMillis());
+                    OTT_FAIL_AT.remove(key);
                     YspLive.LAST_ERROR.remove("ott:" + key);
                     return absolutized;
                 }
+                if (result.code == 401 || result.code == 403) authFails++;
                 appendDetail(detail, hostOf(url) + "=" + result.code);
             } catch (Throwable th) {
                 appendDetail(detail,
@@ -367,6 +406,12 @@ public final class YspGateway extends NanoHTTPD {
         if (detail.length() > 0) {
             YspLive.LAST_ERROR.put("ott:" + key, "playlist " + detail);
             LOG.e("ysp ott playlist " + key + " failed: " + detail);
+        }
+        OTT_FAIL_AT.put(key, System.currentTimeMillis());
+        // 候选地址全被 401/403，多半签名过期：清掉签名缓存，
+        // 歇完节流后重新取址，而不是拿同一批死地址反复试
+        if (!urls.isEmpty() && authFails == urls.size()) {
+            YspLive.invalidate("ott:" + key);
         }
         return null;
     }
@@ -411,42 +456,49 @@ public final class YspGateway extends NanoHTTPD {
             return playlistResponse(cached);
         }
         if (inBackoff(key)) {
-            if (cached != null) return playlistResponse(cached);
+            if (cached != null && age < BK_STALE_MAX_MS) return playlistResponse(cached);
             String err = YspLive.LAST_ERROR.get(key);
             return text(502, "no playlist: " + key + " (" + err + ")");
         }
-        String fresh = refreshCoalesced(key, true);
+        String fresh = refreshCoalesced(key, key, true, null);
         if (fresh != null) return playlistResponse(fresh);
-        if (cached != null) return playlistResponse(cached);
+        if (cached != null && age < BK_STALE_MAX_MS) return playlistResponse(cached);
         String err = YspLive.LAST_ERROR.get(key);
         return text(502, "no playlist: " + key + " (" + err + ")");
     }
 
     /**
-     * 卫视备线 /bk2/：强制 hd + 重新取址。主线退避中也允许试一次
-     * （换清晰度换地址是不同尝试），但同一台备线 15 秒内只真打一轮，
-     * 防播放器自动换线连环打。清单缓存和主线共用，成功了主线也受益。
+     * 卫视备线 /bk2/：强制 hd + 重新取址。清单缓存、退避都和主线分开
+     * （cacheKey = key#hd）：之前共用缓存，切到备线可能直接拿到
+     * 15 秒内的 FHD 清单，换线等于没换；备线失败的退避还会把
+     * 没试过的主线一起挡住。主线退避中备线仍可试（不同尝试），
+     * 但同一台备线 15 秒内只真打一轮，防自动换线连环打。
      */
     private static final Map<String, Long> BK2_LAST_TRY = new ConcurrentHashMap<>();
 
     private Response bkPlaylistHd(String key) throws Exception {
         if (!YspChannels.BK_BY_KEY.containsKey(key)) return text(404, "no channel: " + key);
         lastServeAt = System.currentTimeMillis();
-        String cached = PLAYLIST_CACHE.get(key);
-        Long at = PLAYLIST_AT.get(key);
+        String cacheKey = key + "#hd";
+        String cached = PLAYLIST_CACHE.get(cacheKey);
+        Long at = PLAYLIST_AT.get(cacheKey);
         long age = at == null ? Long.MAX_VALUE : System.currentTimeMillis() - at;
         if (cached != null && age < PLAYLIST_CACHE_MS) return playlistResponse(cached);
+        if (inBackoff(cacheKey)) {
+            if (cached != null && age < BK_STALE_MAX_MS) return playlistResponse(cached);
+            return text(502, "no playlist hd: " + key);
+        }
         Long lastTry = BK2_LAST_TRY.get(key);
         if (lastTry != null && System.currentTimeMillis() - lastTry < 15000) {
-            if (cached != null) return playlistResponse(cached);
+            if (cached != null && age < BK_STALE_MAX_MS) return playlistResponse(cached);
             return text(502, "no playlist hd: " + key);
         }
         BK2_LAST_TRY.put(key, System.currentTimeMillis());
         YspLive.invalidate("bk:" + key + ":hd");
-        String fresh = refreshCoalesced(key, true, "hd");
+        String fresh = refreshCoalesced(cacheKey, key, true, "hd");
         if (fresh != null) return playlistResponse(fresh);
-        if (cached != null) return playlistResponse(cached);
-        String err = YspLive.LAST_ERROR.get(key);
+        if (cached != null && age < BK_STALE_MAX_MS) return playlistResponse(cached);
+        String err = YspLive.LAST_ERROR.get(cacheKey);
         return text(502, "no playlist hd: " + key + " (" + err + ")");
     }
 
@@ -461,7 +513,7 @@ public final class YspGateway extends NanoHTTPD {
         if (INFLIGHT.containsKey(key)) return;
         Thread thread = new Thread(() -> {
             try {
-                refreshCoalesced(key, true);
+                refreshCoalesced(key, key, true, null);
             } catch (Throwable ignored) {
             }
         }, "ysp-bk-refresh");
@@ -474,25 +526,26 @@ public final class YspGateway extends NanoHTTPD {
      * （最多 9 秒，照原 APK 冷启动等待）然后直接用新缓存。
      * 切台预取 + 播放器请求 + 保活刷新撞同一台只打一轮上游。
      */
-    private String refreshCoalesced(String key, boolean prefetchSeg) {
-        return refreshCoalesced(key, prefetchSeg, null);
-    }
-
-    private String refreshCoalesced(String key, boolean prefetchSeg, String forceDefn) {
+    private String refreshCoalesced(String cacheKey, String key,
+                                    boolean prefetchSeg, String forceDefn) {
         CountDownLatch mine = new CountDownLatch(1);
-        CountDownLatch existing = INFLIGHT.putIfAbsent(key, mine);
+        CountDownLatch existing = INFLIGHT.putIfAbsent(cacheKey, mine);
         if (existing != null) {
             try {
                 existing.await(9000, TimeUnit.MILLISECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            return PLAYLIST_CACHE.get(key);
+            String waited = PLAYLIST_CACHE.get(cacheKey);
+            Long waitedAt = PLAYLIST_AT.get(cacheKey);
+            return waited != null && waitedAt != null
+                    && System.currentTimeMillis() - waitedAt < BK_STALE_MAX_MS
+                    ? waited : null;
         }
         try {
-            return refreshPlaylist(key, prefetchSeg, forceDefn);
+            return refreshPlaylist(cacheKey, key, prefetchSeg, forceDefn);
         } finally {
-            INFLIGHT.remove(key, mine);
+            INFLIGHT.remove(cacheKey, mine);
             mine.countDown();
         }
     }
@@ -502,7 +555,8 @@ public final class YspGateway extends NanoHTTPD {
      * 重新取址再试，fhd 全挂降 hd。上次 hd 救回来的台先试 hd。
      * 全失败记指数退避 + 全局熔断计数；成功清退避、记胜出清晰度。
      */
-    private String refreshPlaylist(String key, boolean prefetchSeg, String forceDefn) {
+    private String refreshPlaylist(String cacheKey, String key,
+                                   boolean prefetchSeg, String forceDefn) {
         StringBuilder detail = new StringBuilder();
         List<String> defns = new ArrayList<>();
         if (forceDefn != null) {
@@ -519,15 +573,19 @@ public final class YspGateway extends NanoHTTPD {
         }
         for (String defn : defns) {
             for (int attempt = 0; attempt < 2; attempt++) {
-                String hit = tryPlaylistUrls(key, defn, YspLive.bkUrls(key, defn),
-                        detail, prefetchSeg);
+                String hit = tryPlaylistUrls(cacheKey, key, defn,
+                        YspLive.bkUrls(key, defn), detail, prefetchSeg);
                 if (hit != null) {
-                    FAIL_STREAK.remove(key);
-                    BACKOFF_UNTIL.remove(key);
-                    PLAYLIST_FAIL_AT.remove(key);
+                    FAIL_STREAK.remove(cacheKey);
+                    BACKOFF_UNTIL.remove(cacheKey);
+                    PLAYLIST_FAIL_AT.remove(cacheKey);
                     RECENT_FAILS.remove(key);
-                    LAST_GOOD_DEFN.put(key, defn);
-                    LAST_GOOD_DEFN_AT.put(key, System.currentTimeMillis());
+                    // 显式 /bk2/ 成功不改主线清晰度偏好：用户切备线
+                    // 不等于主线以后该先试 hd
+                    if (forceDefn == null) {
+                        LAST_GOOD_DEFN.put(key, defn);
+                        LAST_GOOD_DEFN_AT.put(key, System.currentTimeMillis());
+                    }
                     return hit;
                 }
                 YspLive.invalidate("bk:" + key + ":" + defn);
@@ -537,15 +595,16 @@ public final class YspGateway extends NanoHTTPD {
         }
         String err = detail.length() == 0
                 ? String.valueOf(YspLive.LAST_ERROR.get(key)) : detail.toString();
-        LOG.e("ysp bk playlist " + key + " failed: " + err);
-        YspLive.LAST_ERROR.put(key, err);
+        LOG.e("ysp bk playlist " + cacheKey + " failed: " + err);
+        YspLive.LAST_ERROR.put(cacheKey, err);
         long now = System.currentTimeMillis();
-        PLAYLIST_FAIL_AT.put(key, now);
-        int streak = (FAIL_STREAK.containsKey(key) ? FAIL_STREAK.get(key) : 0) + 1;
-        FAIL_STREAK.put(key, streak);
+        PLAYLIST_FAIL_AT.put(cacheKey, now);
+        int streak = (FAIL_STREAK.containsKey(cacheKey)
+                ? FAIL_STREAK.get(cacheKey) : 0) + 1;
+        FAIL_STREAK.put(cacheKey, streak);
         long backoff = Math.min(FAIL_BACKOFF_MAX_MS,
                 FAIL_BACKOFF_BASE_MS << Math.min(streak - 1, 3));
-        BACKOFF_UNTIL.put(key, now + backoff);
+        BACKOFF_UNTIL.put(cacheKey, now + backoff);
         RECENT_FAILS.put(key, now);
         Iterator<Map.Entry<String, Long>> failIt = RECENT_FAILS.entrySet().iterator();
         while (failIt.hasNext()) {
@@ -589,7 +648,8 @@ public final class YspGateway extends NanoHTTPD {
         return merged.toArray(new String[0][]);
     }
 
-    private String tryPlaylistUrls(String key, String defn, List<String> urls,
+    private String tryPlaylistUrls(String cacheKey, String key, String defn,
+                                   List<String> urls,
                                    StringBuilder detail, boolean prefetchSeg) {
         for (String url : urls) {
             try {
@@ -597,15 +657,18 @@ public final class YspGateway extends NanoHTTPD {
                         mergedHeaders(STREAM_HEADERS, key, defn), 9000);
                 String body = result.bodyText();
                 if (result.code == 200 && body.contains("#EXTM3U")) {
-                    String rewritten = rewritePlaylist(body, result.finalUrl, key);
+                    String rewritten = rewritePlaylist(body, result.finalUrl, key, defn);
                     // 记 backurl 备线 origin：分片在胜出 CDN 上挂了
-                    // 换 origin 拼同一路径重试（照 ds 5.2.5 altHosts）
-                    BK_ALT_ORIGINS.put(key, altOrigins(urls, url));
-                    PLAYLIST_CACHE.put(key, rewritten);
-                    PLAYLIST_AT.put(key, System.currentTimeMillis());
-                    YspLive.LAST_ERROR.remove(key);
+                    // 换 origin 拼同一路径重试（照 ds 5.2.5 altHosts）。
+                    // 按清晰度分开存，FHD 分片不能换到 HD 的 origin 上
+                    BK_ALT_ORIGINS.put(key + "|" + defn, altOrigins(urls, url));
+                    PLAYLIST_CACHE.put(cacheKey, rewritten);
+                    PLAYLIST_AT.put(cacheKey, System.currentTimeMillis());
+                    YspLive.LAST_ERROR.remove(cacheKey);
                     YspLive.promoteBkUrl(key, defn, url);
-                    if (prefetchSeg) prefetchFirstSegment(key, body, result.finalUrl);
+                    if (prefetchSeg) {
+                        prefetchFirstSegment(key, defn, body, result.finalUrl);
+                    }
                     return rewritten;
                 }
                 appendDetail(detail, hostOf(url) + "=" + result.code);
@@ -633,25 +696,28 @@ public final class YspGateway extends NanoHTTPD {
      * 重试拉第一片进缓存，播放器来拉直接命中，起播不黑屏。
      * 单飞 + 每台 5 秒节流，清单高频刷新不会重复预取同一片。
      */
-    private void prefetchFirstSegment(String key, String playlist, String baseUrl) {
+    private void prefetchFirstSegment(String key, String defn,
+                                      String playlist, String baseUrl) {
         try {
+            String prefetchKey = key + "|" + defn;
             long now = System.currentTimeMillis();
-            Long last = PREFETCH_SEG_AT.get(key);
+            Long last = PREFETCH_SEG_AT.get(prefetchKey);
             if (last != null && now - last < 5000) return;
             for (String line : playlist.split("\n")) {
                 String trimmed = line.trim();
                 if (trimmed.isEmpty() || trimmed.startsWith("#")) continue;
                 final String target = resolve(baseUrl, trimmed);
                 if (segCacheGet(target) != null) return;
-                if (!PREFETCHING_SEG.add(key)) return;
-                PREFETCH_SEG_AT.put(key, now);
+                if (!PREFETCHING_SEG.add(prefetchKey)) return;
+                PREFETCH_SEG_AT.put(prefetchKey, now);
                 Thread thread = new Thread(() -> {
                     try {
-                        YspLive.HttpResult result = fetchSegment(target, null, key);
+                        YspLive.HttpResult result =
+                                fetchSegment(target, null, key, defn);
                         if (result != null) cacheSegment(target, result);
                     } catch (Throwable ignored) {
                     } finally {
-                        PREFETCHING_SEG.remove(key);
+                        PREFETCHING_SEG.remove(prefetchKey);
                     }
                 }, "ysp-prefetch");
                 thread.setDaemon(true);
@@ -687,32 +753,40 @@ public final class YspGateway extends NanoHTTPD {
         }
     }
 
-    private String rewritePlaylist(String playlist, String baseUrl, String key)
-            throws Exception {
+    private String rewritePlaylist(String playlist, String baseUrl,
+                                   String key, String defn) throws Exception {
         StringBuilder sb = new StringBuilder(playlist.length() + 1024);
         for (String line : playlist.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                sb.append(rewriteUriAttr(line, baseUrl, key)).append('\n');
+                sb.append(rewriteUriAttr(line, baseUrl, key, defn)).append('\n');
             } else {
-                sb.append(segUrl(resolve(baseUrl, trimmed), key)).append('\n');
+                sb.append(segUrl(resolve(baseUrl, trimmed), key, defn)).append('\n');
             }
         }
         return sb.toString();
     }
 
-    /** 分片代理地址带频道 key，分片失败时才知道换哪台的 backurl 备线 */
-    private static String segUrl(String target, String key) {
+    /**
+     * 分片代理地址带频道 key + 清晰度：分片失败时换哪台哪档的
+     * backurl 备线、用哪档的 uid/UA，都靠它认，不能靠「上次成功
+     * 清晰度」猜——FHD/HD 并发时必串。
+     */
+    private static String segUrl(String target, String key, String defn) {
         String url = "/seg?u=" + encodeSeg(target);
-        return key == null ? url : url + "&k=" + key;
+        if (key != null) url += "&k=" + key;
+        if (defn != null) url += "&d=" + defn;
+        return url;
     }
 
     /** #EXT-X-KEY / #EXT-X-MAP 里的 URI="..." 也要走代理 */
-    private String rewriteUriAttr(String line, String baseUrl, String key) throws Exception {
+    private String rewriteUriAttr(String line, String baseUrl,
+                                  String key, String defn) throws Exception {
         Matcher matcher = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
         StringBuffer sb = new StringBuffer();
         while (matcher.find()) {
-            String replacement = "URI=\"" + segUrl(resolve(baseUrl, matcher.group(1)), key) + "\"";
+            String replacement = "URI=\""
+                    + segUrl(resolve(baseUrl, matcher.group(1)), key, defn) + "\"";
             matcher.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(sb);
@@ -782,27 +856,26 @@ public final class YspGateway extends NanoHTTPD {
 
     /**
      * 分片拉取带重试 + backurl 备线换 origin（照 ds 5.2.5 fetchSegment）：
-     * 候选 = 原地址 + 备线 origin 拼同一路径，去重后逐个试，
-     * 不够 6 次就回原地址补重试。只认 200/206 且有体。
+     * 候选 = 原地址 + 备线 origin 拼同一路径，去重后逐个试；
+     * 没备线只重试原地址一次。只认 200/206 且有体。
      * 有备线时单次超时压短（首试 3.5 秒、中间 6 秒、末试 10 秒），
      * 主线 CDN 卡死不拖着播放器一起等；没备线保持原来的 15 秒。
      * 请求头带接口下发的 http_header（uid / user-agent）。
      */
-    private YspLive.HttpResult fetchSegment(String target, String range, String key) {
-        List<String> candidates = new ArrayList<>();
-        candidates.add(target);
-        List<String> alts = key == null ? null : BK_ALT_ORIGINS.get(key);
-        if (alts != null) {
-            for (String origin : alts) {
-                String alt = origin + pathOf(target);
-                if (!candidates.contains(alt)) candidates.add(alt);
-            }
+    private YspLive.HttpResult fetchSegment(String target, String range,
+                                            String key, String defn) {
+        // 没带清晰度的旧地址才回退猜上次成功档，新改写的都带 d=
+        String effectiveDefn = defn != null ? defn
+                : key == null ? null : LAST_GOOD_DEFN.get(key);
+        List<String> alts = key == null || effectiveDefn == null ? null
+                : BK_ALT_ORIGINS.get(key + "|" + effectiveDefn);
+        List<String> candidates = segmentCandidates(target, alts);
+        boolean hasAlt = false;
+        for (String candidate : candidates) {
+            if (!candidate.equals(target)) hasAlt = true;
         }
-        boolean hasAlt = candidates.size() > 1;
-        while (candidates.size() < 6) candidates.add(target);
-        String defn = key == null ? null : LAST_GOOD_DEFN.get(key);
         String[][] headers = mergedHeaders(SEG_HEADERS, key,
-                defn == null ? "fhd" : defn);
+                effectiveDefn == null ? "fhd" : effectiveDefn);
         YspLive.HttpResult last = null;
         for (int i = 0; i < candidates.size(); i++) {
             String candidate = candidates.get(i);
@@ -835,6 +908,34 @@ public final class YspGateway extends NanoHTTPD {
         return last;
     }
 
+    /**
+     * 分片候选地址：原地址 + 备线 origin 拼同一路径，去重、最多 6 个。
+     * 没有备线时只额外重试原地址一次——之前拿同一 URL 填满 6 次，
+     * 单次超时 15 秒，最坏白等 90 秒，播放器早判死了。
+     */
+    static List<String> segmentCandidates(String target, List<String> altOrigins) {
+        List<String> candidates = new ArrayList<>();
+        candidates.add(target);
+        if (altOrigins != null) {
+            for (String origin : altOrigins) {
+                String alt = origin + pathOf(target);
+                if (!candidates.contains(alt)) candidates.add(alt);
+                if (candidates.size() >= 6) break;
+            }
+        }
+        if (candidates.size() == 1) candidates.add(target);
+        return candidates;
+    }
+
+    /**
+     * 只有没带 Range 的请求才算完整请求、才许命中完整分片缓存。
+     * bytes=0- / bytes=0-999 都是 Range，命中缓存回 200 全文
+     * 会破坏播放器期望的 206/Content-Range 语义。
+     */
+    static boolean isFullRequest(String range) {
+        return range == null || range.trim().isEmpty();
+    }
+
     private static String hostOf(String url) {
         try {
             return new URL(url).getHost();
@@ -844,13 +945,12 @@ public final class YspGateway extends NanoHTTPD {
     }
 
     /** 分片代理：带 qqlive UA + Referer 拉，不做域名白名单（只绑本机） */
-    private Response segment(String target, String range, String key) throws Exception {
-        String scheme = new URL(target).getProtocol();
-        if (!"http".equals(scheme) && !"https".equals(scheme)) {
-            return text(403, "scheme not allowed");
+    private Response segment(String target, String range,
+                             String key, String defn) throws Exception {
+        if (!YspLive.publicUrlAllowed(target)) {
+            return text(403, "target not allowed");
         }
-        boolean full = range == null || range.isEmpty()
-                || range.trim().startsWith("bytes=0-");
+        boolean full = isFullRequest(range);
         if (full) {
             SegEntry hit = segCacheGet(target);
             if (hit != null) {
@@ -858,7 +958,7 @@ public final class YspGateway extends NanoHTTPD {
                         new ByteArrayInputStream(hit.body), hit.body.length);
             }
         }
-        YspLive.HttpResult result = fetchSegment(target, range, key);
+        YspLive.HttpResult result = fetchSegment(target, range, key, defn);
         if (result == null || ((result.code != 200 && result.code != 206)
                 || result.body == null || result.body.length == 0)) {
             int code = result == null ? -1 : result.code;
@@ -870,7 +970,8 @@ public final class YspGateway extends NanoHTTPD {
         // 二级清单（master playlist 的 variant）也会走 /seg 进来：
         // 里面分片行必须再改写一遍，不然播放器拿相对路径去本机根目录找，404 黑屏
         if (result.body.length < 1024 * 1024 && result.bodyText().contains("#EXTM3U")) {
-            return playlistResponse(rewritePlaylist(result.bodyText(), result.finalUrl, key));
+            return playlistResponse(rewritePlaylist(
+                    result.bodyText(), result.finalUrl, key, defn));
         }
         if (full) cacheSegment(target, result);
         String type = result.contentType == null ? "video/mp2t" : result.contentType;
@@ -939,7 +1040,7 @@ public final class YspGateway extends NanoHTTPD {
                     if (at != null && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) {
                         continue;
                     }
-                    gw.refreshCoalesced(neighbor, false);
+                    gw.refreshCoalesced(neighbor, neighbor, false, null);
                 }
             }, "ysp-neighbor-prefetch");
             thread.setDaemon(true);
@@ -977,7 +1078,7 @@ public final class YspGateway extends NanoHTTPD {
             if (at != null && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) return;
             YspGateway gw = instance;
             if (gw == null) return;
-            Thread thread = new Thread(() -> gw.refreshCoalesced(key, false),
+            Thread thread = new Thread(() -> gw.refreshCoalesced(key, key, false, null),
                     "ysp-browse-prefetch");
             thread.setDaemon(true);
             thread.start();
@@ -1060,7 +1161,8 @@ public final class YspGateway extends NanoHTTPD {
         Response.Status status = Response.Status.lookup(code);
         if (status != null) return status;
         if (code >= 200 && code < 300) return Response.Status.OK;
-        if (code >= 300 && code < 400) return Response.Status.REDIRECT;
+        // 3xx 归 FOUND(302)：REDIRECT 是 301 永久跳转，签名地址会过期不能记死
+        if (code >= 300 && code < 400) return Response.Status.FOUND;
         if (code == 404) return Response.Status.NOT_FOUND;
         if (code >= 400 && code < 500) return Response.Status.BAD_REQUEST;
         return Response.Status.INTERNAL_ERROR;

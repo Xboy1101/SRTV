@@ -2,7 +2,7 @@
 
 面向 Android TV / 电视盒子的播放器，fork 自开源 TVBox 项目（AGPL-3.0）。
 
-**本版本不内置任何内容源** —— 没有点播站点接口、没有解析接口、没有直播源地址、没有远程爬虫 jar、没有广告、没有统计。你需要在应用里填入自己的配置地址，内容完全由你自己决定。
+**本版本不内置点播内容源** —— 没有点播站点接口、没有解析接口、没有远程爬虫 jar、没有广告、没有统计。点播需在应用里填入自己的配置地址。例外：直播内置央视及部分卫视频道，由本机回环网关（127.0.0.1）向央视频相关接口取流后供播放器播放，不依赖配置里的直播源。
 
 ## 能力
 
@@ -31,7 +31,7 @@
 
 - 不接入任何第三方广告、统计、支付、推送 SDK，不申请 Advertising ID 权限
 - 不含广告位、不含匿名统计、不含远程商业配置（上游加入的商业化层已整体移除）
-- 除你配置的第三方接口与豆瓣公开接口外，应用不发起其他网络请求
+- 除你配置的第三方接口、豆瓣公开接口，以及内置央视/卫视直播向央视频接口与 CDN 的取流请求外，应用不发起其他网络请求
 - 配置、历史、收藏、缓存、播放质量统计、崩溃日志全部只在本机
 
 ## 构建
@@ -57,7 +57,7 @@ export GRADLE_USER_HOME=/path/to/gradle-home
 ./gradlew :app:testUniversalGenericNormalDebugUnitTest
 ```
 
-140 个用例（29 个测试文件）。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
+168 个用例（32 个测试文件）。其中 `AboutActivityRuntimeTest` 用 **Robolectric** 在 JVM 里真正跑一遍关于页与配置弹窗（本机无设备、SDK 也没有 emulator，这是唯一的运行时验证手段）。
 
 更新下载器支持 `update.json` 的 `mirrors` 完整 HTTPS 地址列表，可配置 Gitee Release 或对象存储/CDN；具体格式与 Range 回源建议见 `docs/CHINA_DOWNLOAD_ACCELERATION.md`。
 
