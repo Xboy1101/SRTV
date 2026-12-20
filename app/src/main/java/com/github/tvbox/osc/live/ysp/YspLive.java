@@ -48,6 +48,21 @@ final class YspLive {
     }
 
     private static final Map<String, CacheEntry> CACHE = new ConcurrentHashMap<>();
+    /**
+     * bkliveinfo 返回的 http_header（uid / user-agent），照 ds 5.2.5
+     * YspLiveCore.bkPlayUrls：拉清单和分片时要带上，CDN 靠 uid 认人，
+     * 只带写死的 qqlive UA 时部分台清单/分片会被 403。
+     * key 是 bk 缓存键（bk:频道:清晰度），和 urls 同生共死。
+     */
+    private static final Map<String, Map<String, String>> BK_HEADERS =
+            new ConcurrentHashMap<>();
+
+    /** 某频道某清晰度取流时接口下发的请求头，没有返回空表 */
+    static Map<String, String> bkHeaders(String key, String defn) {
+        Map<String, String> headers = BK_HEADERS.get("bk:" + key + ":" + defn);
+        return headers == null
+                ? java.util.Collections.<String, String>emptyMap() : headers;
+    }
     /** 每频道最近一次取流失败原因，给网关 /diag 和失败响应体用，方便截图定位 */
     static final Map<String, String> LAST_ERROR = new ConcurrentHashMap<>();
     private static final Object GATE = new Object();
@@ -281,13 +296,18 @@ final class YspLive {
                 Matcher m = Pattern.compile("\"iretcode\"\\s*:\\s*(-?\\d+)").matcher(body);
                 if (m.find()) iret = Integer.parseInt(m.group(1));
                 if (iret == 0) {
-                    Matcher play = Pattern.compile("\"playurl\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
-                    if (play.find()) urls.add(play.group(1).replace("\\/", "/"));
+                    // 真备线照 ds 5.2.5：同一响应里 playurl 之外还有
+                    // backurl_list / backurlList / backurl，是同一频道在
+                    // 别的 CDN 上的地址。之前只正则扫 .cctv. 域名，
+                    // backurl 在 citvc/cntv 等域名上会被漏掉，主线 CDN
+                    // 403 时无处可换。先按字段解析，再正则兜底。
+                    parseBkUrls(body, urls);
                     Matcher any = Pattern.compile("https?://[^\"'\\s,;]+").matcher(body);
                     while (any.find()) {
                         String url = any.group().replace("\\/", "/");
-                        if (url.contains(".cctv.") && !urls.contains(url)) urls.add(url);
+                        if (validBkUrl(url) && !urls.contains(url)) urls.add(url);
                     }
+                    parseBkHeaders(body, cacheKey);
                 } else {
                     LAST_ERROR.put(key, "bkliveinfo iretcode=" + iret);
                     LOG.e("ysp bk " + key + " iretcode=" + iret);
@@ -316,6 +336,120 @@ final class YspLive {
             LAST_ERROR.put(key, "bkliveinfo " + th);
             LOG.e("ysp bk " + key + " failed: " + th.getMessage());
             return store(cacheKey, null);
+        }
+    }
+
+    /**
+     * 按字段解析 bkliveinfo 播放地址：playurl 打头，backurl_list /
+     * backurlList 数组和 backurl（分号/逗号分隔）跟上，去重且只留
+     * 合法域名（照 ds 5.2.5 validBkUrl）。字段可能嵌在子对象里，
+     * 递归找，不假设顶层结构。
+     */
+    private static void parseBkUrls(String body, List<String> urls) {
+        try {
+            JsonElement root = JsonParser.parseString(body);
+            collectBkUrls(root, urls);
+        } catch (Throwable th) {
+            // 解析失败不致命，后面还有正则兜底扫全文
+            LOG.e("ysp bk parse urls failed: " + th.getMessage());
+        }
+    }
+
+    private static void collectBkUrls(JsonElement element, List<String> urls) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            JsonObject obj = element.getAsJsonObject();
+            for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
+                String name = e.getKey();
+                JsonElement value = e.getValue();
+                if ("playurl".equals(name) && value.isJsonPrimitive()) {
+                    addBkUrl(urls, value.getAsString());
+                } else if (("backurl_list".equals(name) || "backurlList".equals(name))
+                        && value.isJsonArray()) {
+                    for (JsonElement item : value.getAsJsonArray()) {
+                        if (item.isJsonPrimitive()) addBkUrl(urls, item.getAsString());
+                        else collectBkUrls(item, urls);
+                    }
+                } else if ("backurl".equals(name) && value.isJsonPrimitive()) {
+                    for (String part : value.getAsString().split("[;,]")) {
+                        addBkUrl(urls, part.trim());
+                    }
+                } else {
+                    collectBkUrls(value, urls);
+                }
+            }
+        } else if (element.isJsonArray()) {
+            for (JsonElement item : element.getAsJsonArray()) collectBkUrls(item, urls);
+        }
+    }
+
+    private static void addBkUrl(List<String> urls, String url) {
+        if (url == null) return;
+        String clean = url.trim().replace("\\/", "/");
+        if (!clean.isEmpty() && validBkUrl(clean) && !urls.contains(clean)) {
+            urls.add(clean);
+        }
+    }
+
+    /** 照 ds 5.2.5 validBkUrl：只认央视系域名，防响应里混入无关地址 */
+    static boolean validBkUrl(String url) {
+        try {
+            URL parsed = new URL(url);
+            String protocol = parsed.getProtocol();
+            if (!"http".equals(protocol) && !"https".equals(protocol)) return false;
+            String host = parsed.getHost().toLowerCase(java.util.Locale.ROOT);
+            return host.equals("cctv.cn") || host.endsWith(".cctv.cn")
+                    || host.equals("cctv.com") || host.endsWith(".cctv.com")
+                    || host.endsWith("cctvpic.com") || host.endsWith("citvc.com")
+                    || host.endsWith("yangshipin.cn") || host.endsWith("cntv.cn")
+                    || host.endsWith("cntv.com");
+        } catch (Throwable th) {
+            return false;
+        }
+    }
+
+    /**
+     * 解析响应里的 http_header 对象，只留 uid 和 user-agent
+     * （照 ds 5.2.5，其余头不透传，防脏头把请求带偏）。
+     */
+    private static void parseBkHeaders(String body, String cacheKey) {
+        try {
+            JsonElement root = JsonParser.parseString(body);
+            Map<String, String> headers = new java.util.LinkedHashMap<>();
+            collectBkHeaders(root, headers);
+            if (headers.isEmpty()) BK_HEADERS.remove(cacheKey);
+            else BK_HEADERS.put(cacheKey, headers);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void collectBkHeaders(JsonElement element,
+                                         Map<String, String> headers) {
+        if (element == null) return;
+        if (element.isJsonObject()) {
+            JsonObject obj = element.getAsJsonObject();
+            for (Map.Entry<String, JsonElement> e : obj.entrySet()) {
+                if ("http_header".equals(e.getKey()) && e.getValue().isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> h
+                            : e.getValue().getAsJsonObject().entrySet()) {
+                        String name = h.getKey();
+                        if (!h.getValue().isJsonPrimitive()) continue;
+                        if (!"uid".equalsIgnoreCase(name)
+                                && !"user-agent".equalsIgnoreCase(name)) continue;
+                        String value = h.getValue().getAsString().trim();
+                        // 只留可打印 ASCII，脏值塞进请求头会直接抛异常
+                        if (!value.isEmpty() && value.matches("[\\x20-\\x7E]+")) {
+                            headers.put(name, value);
+                        }
+                    }
+                } else {
+                    collectBkHeaders(e.getValue(), headers);
+                }
+            }
+        } else if (element.isJsonArray()) {
+            for (JsonElement item : element.getAsJsonArray()) {
+                collectBkHeaders(item, headers);
+            }
         }
     }
 

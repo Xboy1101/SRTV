@@ -4,8 +4,13 @@ import org.junit.Test;
 
 import fi.iki.elonen.NanoHTTPD;
 
+import java.util.Arrays;
+import java.util.List;
+
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
 
 public class YspGatewayTest {
 
@@ -40,5 +45,29 @@ public class YspGatewayTest {
                 YspGateway.statusFor(502));
         assertEquals(NanoHTTPD.Response.Status.INTERNAL_ERROR,
                 YspGateway.statusFor(504));
+    }
+
+    @Test
+    public void altOriginsFromBackurl() {
+        // backurl 备线：路径首段相同、origin 不同的才算备线，
+        // 胜出者自己和路径对不上的不算（照 ds 5.2.5 altHosts）
+        List<String> urls = Arrays.asList(
+                "https://hlslive-tx-cdn.ysp.cctv.cn/2024060903/index.m3u8",
+                "https://live-dtocnc-cdn.ysp.cctv.cn/2024060903/index.m3u8",
+                "https://hlsliveali-cdn.ysp.cctv.cn/2024060903/index.m3u8",
+                "https://other.cctv.cn/9999/index.m3u8");
+        List<String> alts = YspGateway.altOrigins(urls, urls.get(0));
+        assertEquals(2, alts.size());
+        assertTrue(alts.contains("https://live-dtocnc-cdn.ysp.cctv.cn"));
+        assertTrue(alts.contains("https://hlsliveali-cdn.ysp.cctv.cn"));
+    }
+
+    @Test
+    public void validBkUrlDomains() {
+        assertTrue(YspLive.validBkUrl("https://live.cctv.cn/a.m3u8"));
+        assertTrue(YspLive.validBkUrl("https://x.citvc.com/a.m3u8"));
+        assertTrue(YspLive.validBkUrl("https://x.cntv.cn/a.m3u8"));
+        assertFalse(YspLive.validBkUrl("https://evil.example.com/a.m3u8"));
+        assertFalse(YspLive.validBkUrl("ftp://live.cctv.cn/a.m3u8"));
     }
 }

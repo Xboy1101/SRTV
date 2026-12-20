@@ -28,9 +28,13 @@ import fi.iki.elonen.NanoHTTPD;
  * 全部走星河TV现有逻辑，不用改播放器。
  *
  * <ul>
- *   <li>{@code /cctv1.m3u8} 央视 OTTCN：302 跳带签名地址，播放器直连 CDN；</li>
- *   <li>{@code /bk/bjws.m3u8} 卫视 bkliveinfo：网关带 qqlive UA + Referer 拉
- *       播放列表，分片改写成 {@code /seg?u=} 走网关代理（分片也要这两个头）；</li>
+ *   <li>{@code /cctv1.m3u8} 央视 OTTCN：清单代理（照 ds 5.2.5），网关拉
+ *       带签名清单、4 秒缓存、分片绝对化后播放器直连 CDN；清单拉不到
+ *       回退旧清单，再不行 302 带签名地址，最后 302 央视频备线；</li>
+ *   <li>{@code /bk/bjws.m3u8} 卫视 bkliveinfo：网关带 qqlive UA + Referer
+ *       （加接口下发的 http_header）拉播放列表，分片改写成
+ *       {@code /seg?u=&k=} 走网关代理；主线 CDN 挂了分片自动换
+ *       backurl 备线 origin 重试（照 ds 5.2.5 altHosts）；</li>
  *   <li>{@code /seg?u=<base64url>} 分片代理。网关只绑 127.0.0.1，不做域名
  *       白名单（照原 APK）：卫视分片在腾讯 CDN 等非 cctv 域名上，
  *       白名单拦掉就是黑屏。</li>
@@ -84,6 +88,22 @@ public final class YspGateway extends NanoHTTPD {
     private static final Map<String, CountDownLatch> INFLIGHT = new ConcurrentHashMap<>();
     private static final Map<String, String> PLAYLIST_CACHE = new ConcurrentHashMap<>();
     private static final Map<String, Long> PLAYLIST_AT = new ConcurrentHashMap<>();
+    /**
+     * 央视清单代理缓存（照 ds 5.2.5 ottcnPlaylist）：4 秒内直接给，
+     * 过期同步刷新，刷新失败给旧清单。之前 302 直连，播放器每轮轮询
+     * 都直打 CDN 清单、签名地址过期还要整线重连；代理后清单在网关
+     * 合并缓存，切台命中缓存秒出，CDN 只承受网关一份请求。
+     */
+    private static final long OTT_PLAYLIST_CACHE_MS = 4000;
+    private static final Map<String, String> OTT_PLAYLIST_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, Long> OTT_PLAYLIST_AT = new ConcurrentHashMap<>();
+    /**
+     * 卫视 backurl 备线 origin（照 ds 5.2.5 altHosts）：上次刷新成功时
+     * 候选地址里除胜出者外、路径首段相同的其它 CDN origin。
+     * 分片在主线 CDN 上 403/502 时换 origin 拼同一路径重试，
+     * 不用等清单刷新或播放器换线。key 是频道 key。
+     */
+    private static final Map<String, List<String>> BK_ALT_ORIGINS = new ConcurrentHashMap<>();
     /** 上次成功的清晰度：hd 救回来的台 10 分钟内先试 hd，不再每轮先挨 fhd 的 403 */
     private static final Map<String, String> LAST_GOOD_DEFN = new ConcurrentHashMap<>();
     private static final Map<String, Long> LAST_GOOD_DEFN_AT = new ConcurrentHashMap<>();
@@ -169,10 +189,11 @@ public final class YspGateway extends NanoHTTPD {
                 entries.add(entry(group, name, base + "/bk/" + key + ".m3u8", "央视频"));
             } else {
                 entries.add(entry(group, name, base + "/bk/" + key + ".m3u8", "央视频"));
-                // 卫视备线：原 APK 频道表没有第二套 ID，OTTCN 也只有央视。
-                // 备线走 /bk2/：强制 hd + 重新取址，和主线是真不同的尝试，
-                // 主线 403 黑屏时播放器自动换线过来不用手动；后面还跟着
-                // 配置源同名频道线路（合并顺序），三层兜底。
+                // 卫视真备线在主线内部：bkliveinfo 返回的 backurl 备用
+                // CDN，分片失败自动换 origin（照 ds 5.2.5）。
+                // /bk2/ 是再下一层：强制 hd + 重新取址，主线连 backurl
+                // 都挂时播放器自动换线过来；后面还跟着配置源同名频道
+                // 线路（合并顺序），三层兜底。
                 entries.add(entry(group, name, base + "/bk2/" + key + ".m3u8", "央视频HD"));
             }
         }
@@ -215,12 +236,14 @@ public final class YspGateway extends NanoHTTPD {
                 if (u == null || u.isEmpty()) return text(400, "missing u");
                 String target = new String(YspCrypto.base64Decode(
                         u.get(0).replace('_', '+').replace('-', '/')), UTF8);
-                return segment(target, session.getHeaders().get("range"));
+                List<String> k = params.get("k");
+                String segKey = k == null || k.isEmpty() ? null : k.get(0);
+                return segment(target, session.getHeaders().get("range"), segKey);
             }
             Matcher matcher = OTT_PATH.matcher(uri);
             if (matcher.matches()) {
                 String key = matcher.group(1).toLowerCase();
-                if (YspChannels.OTT_BY_KEY.containsKey(key)) return ottRedirect(key);
+                if (YspChannels.OTT_BY_KEY.containsKey(key)) return ottPlaylist(key);
                 if (YspChannels.BK_BY_KEY.containsKey(key)) return bkPlaylist(key);
             }
             return text(404, "not found");
@@ -241,7 +264,13 @@ public final class YspGateway extends NanoHTTPD {
         sb.append("current=").append(currentKey)
                 .append(" cooldown=").append(Math.max(0,
                         (globalCooldownUntil - System.currentTimeMillis()) / 1000)).append("s")
-                .append(" segCache=").append(segCacheBytes / 1024).append("KB\n");
+                .append(" segCache=").append(segCacheBytes / 1024).append("KB")
+                .append(" bkAltOrigins=").append(BK_ALT_ORIGINS.size())
+                .append(" ottPlCache=").append(OTT_PLAYLIST_CACHE.size()).append('\n');
+        if (currentKey != null && BK_ALT_ORIGINS.containsKey(currentKey)) {
+            sb.append(currentKey).append(" backurl origins=")
+                    .append(BK_ALT_ORIGINS.get(currentKey)).append('\n');
+        }
         if (YspLive.LAST_ERROR.isEmpty()) sb.append("no errors recorded\n");
         for (Map.Entry<String, String> e : YspLive.LAST_ERROR.entrySet()) {
             sb.append(e.getKey()).append(": ").append(e.getValue());
@@ -258,22 +287,111 @@ public final class YspGateway extends NanoHTTPD {
         return sb.toString();
     }
 
-    /** 央视：302 到带签名地址，播放器直连 CDN 拉列表和分片 */
-    private Response ottRedirect(String key) {
+    /**
+     * 央视清单代理（照 ds 5.2.5 ottcnPlaylist）：网关拉带签名清单，
+     * 分片行绝对化成 CDN 直连地址（不走 /seg，播放器 UA 已是 qqlive），
+     * 4 秒缓存 + 同频道刷新合并。刷新失败先给旧清单，再不行 302
+     * 带签名地址（老行为），取不到流 302 央视频备线，播放器无感。
+     */
+    private Response ottPlaylist(String key) {
         lastServeAt = System.currentTimeMillis();
-        List<String> urls = YspLive.ottUrls(key);
-        if (urls.isEmpty()) {
-            // OTTCN 取不到流直接 302 到央视频备线，播放器无感，
-            // 不用等报错再自动换线（换线要重建播放器，慢几秒）。
-            Response fallback = newFixedLengthResponse(Response.Status.REDIRECT,
-                    "text/plain", "");
-            fallback.addHeader("Location", "/bk/" + key + ".m3u8");
-            return fallback;
+        String cached = OTT_PLAYLIST_CACHE.get(key);
+        Long at = OTT_PLAYLIST_AT.get(key);
+        if (cached != null && at != null
+                && System.currentTimeMillis() - at < OTT_PLAYLIST_CACHE_MS) {
+            return playlistResponse(cached);
         }
+        String fresh = ottRefreshCoalesced(key);
+        if (fresh != null) return playlistResponse(fresh);
+        if (cached != null) return playlistResponse(cached);
+        List<String> urls = YspLive.ottUrls(key);
         Response response = newFixedLengthResponse(Response.Status.REDIRECT,
                 "text/plain", "");
-        response.addHeader("Location", urls.get(0));
+        // OTTCN 取不到流直接 302 到央视频备线，不用等报错再自动换线
+        // （换线要重建播放器，慢几秒）。
+        response.addHeader("Location",
+                urls.isEmpty() ? "/bk/" + key + ".m3u8" : urls.get(0));
         return response;
+    }
+
+    /** 同频道清单刷新合并，后来者等先行者（和卫视 refreshCoalesced 一套） */
+    private String ottRefreshCoalesced(String key) {
+        String inflightKey = "ott:" + key;
+        CountDownLatch mine = new CountDownLatch(1);
+        CountDownLatch existing = INFLIGHT.putIfAbsent(inflightKey, mine);
+        if (existing != null) {
+            try {
+                existing.await(9000, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return OTT_PLAYLIST_CACHE.get(key);
+        }
+        try {
+            // 等锁期间别人可能刚刷完
+            String cached = OTT_PLAYLIST_CACHE.get(key);
+            Long at = OTT_PLAYLIST_AT.get(key);
+            if (cached != null && at != null
+                    && System.currentTimeMillis() - at < OTT_PLAYLIST_CACHE_MS) {
+                return cached;
+            }
+            return ottRefreshPlaylist(key);
+        } finally {
+            INFLIGHT.remove(inflightKey, mine);
+            mine.countDown();
+        }
+    }
+
+    private String ottRefreshPlaylist(String key) {
+        StringBuilder detail = new StringBuilder();
+        for (String url : YspLive.ottUrls(key)) {
+            try {
+                // 拉清单只带 UA（照 ds 5.2.5），多带 Referer 反而可能被拒
+                YspLive.HttpResult result = YspLive.httpGet(url,
+                        new String[][]{{"User-Agent", "qqlive"}}, 8000);
+                String body = result.bodyText().trim();
+                if (result.code == 200 && body.startsWith("#EXTM3U")
+                        && body.contains("#EXTINF")) {
+                    String absolutized = absolutizePlaylist(body, result.finalUrl);
+                    OTT_PLAYLIST_CACHE.put(key, absolutized);
+                    OTT_PLAYLIST_AT.put(key, System.currentTimeMillis());
+                    YspLive.LAST_ERROR.remove("ott:" + key);
+                    return absolutized;
+                }
+                appendDetail(detail, hostOf(url) + "=" + result.code);
+            } catch (Throwable th) {
+                appendDetail(detail,
+                        hostOf(url) + "=" + th.getClass().getSimpleName());
+            }
+        }
+        if (detail.length() > 0) {
+            YspLive.LAST_ERROR.put("ott:" + key, "playlist " + detail);
+            LOG.e("ysp ott playlist " + key + " failed: " + detail);
+        }
+        return null;
+    }
+
+    /** 清单分片行和 URI 属性绝对化成 CDN 直连（照 ds 5.2.5 absolutizePlaylist） */
+    private String absolutizePlaylist(String playlist, String baseUrl) throws Exception {
+        StringBuilder sb = new StringBuilder(playlist.length() + 1024);
+        for (String line : playlist.split("\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                sb.append('\n');
+            } else if (trimmed.startsWith("#")) {
+                Matcher matcher = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
+                StringBuffer buf = new StringBuffer();
+                while (matcher.find()) {
+                    matcher.appendReplacement(buf, Matcher.quoteReplacement(
+                            "URI=\"" + resolve(baseUrl, matcher.group(1)) + "\""));
+                }
+                matcher.appendTail(buf);
+                sb.append(buf).append('\n');
+            } else {
+                sb.append(resolve(baseUrl, trimmed)).append('\n');
+            }
+        }
+        return sb.toString();
     }
 
     /** 卫视：带头拉播放列表，分片改写成网关代理地址 */
@@ -448,14 +566,41 @@ public final class YspGateway extends NanoHTTPD {
         }
     }
 
+    /**
+     * 基础头 + 接口下发的 http_header 合并（照 ds 5.2.5：清单和分片
+     * 都带 uid / user-agent）。下发的 user-agent 覆盖写死的 qqlive。
+     */
+    private static String[][] mergedHeaders(String[][] base, String key, String defn) {
+        Map<String, String> extra = defn == null
+                ? java.util.Collections.<String, String>emptyMap()
+                : YspLive.bkHeaders(key, defn);
+        if (extra.isEmpty()) return base;
+        List<String[]> merged = new ArrayList<>();
+        for (String[] h : base) {
+            boolean overridden = false;
+            for (String name : extra.keySet()) {
+                if (name.equalsIgnoreCase(h[0])) overridden = true;
+            }
+            if (!overridden) merged.add(h);
+        }
+        for (Map.Entry<String, String> e : extra.entrySet()) {
+            merged.add(new String[]{e.getKey(), e.getValue()});
+        }
+        return merged.toArray(new String[0][]);
+    }
+
     private String tryPlaylistUrls(String key, String defn, List<String> urls,
                                    StringBuilder detail, boolean prefetchSeg) {
         for (String url : urls) {
             try {
-                YspLive.HttpResult result = YspLive.httpGet(url, STREAM_HEADERS, 9000);
+                YspLive.HttpResult result = YspLive.httpGet(url,
+                        mergedHeaders(STREAM_HEADERS, key, defn), 9000);
                 String body = result.bodyText();
                 if (result.code == 200 && body.contains("#EXTM3U")) {
-                    String rewritten = rewritePlaylist(body, result.finalUrl);
+                    String rewritten = rewritePlaylist(body, result.finalUrl, key);
+                    // 记 backurl 备线 origin：分片在胜出 CDN 上挂了
+                    // 换 origin 拼同一路径重试（照 ds 5.2.5 altHosts）
+                    BK_ALT_ORIGINS.put(key, altOrigins(urls, url));
                     PLAYLIST_CACHE.put(key, rewritten);
                     PLAYLIST_AT.put(key, System.currentTimeMillis());
                     YspLive.LAST_ERROR.remove(key);
@@ -502,7 +647,7 @@ public final class YspGateway extends NanoHTTPD {
                 PREFETCH_SEG_AT.put(key, now);
                 Thread thread = new Thread(() -> {
                     try {
-                        YspLive.HttpResult result = fetchSegment(target, null);
+                        YspLive.HttpResult result = fetchSegment(target, null, key);
                         if (result != null) cacheSegment(target, result);
                     } catch (Throwable ignored) {
                     } finally {
@@ -542,29 +687,88 @@ public final class YspGateway extends NanoHTTPD {
         }
     }
 
-    private String rewritePlaylist(String playlist, String baseUrl) throws Exception {
+    private String rewritePlaylist(String playlist, String baseUrl, String key)
+            throws Exception {
         StringBuilder sb = new StringBuilder(playlist.length() + 1024);
         for (String line : playlist.split("\n")) {
             String trimmed = line.trim();
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                sb.append(rewriteUriAttr(line, baseUrl)).append('\n');
+                sb.append(rewriteUriAttr(line, baseUrl, key)).append('\n');
             } else {
-                sb.append("/seg?u=").append(encodeSeg(resolve(baseUrl, trimmed))).append('\n');
+                sb.append(segUrl(resolve(baseUrl, trimmed), key)).append('\n');
             }
         }
         return sb.toString();
     }
 
+    /** 分片代理地址带频道 key，分片失败时才知道换哪台的 backurl 备线 */
+    private static String segUrl(String target, String key) {
+        String url = "/seg?u=" + encodeSeg(target);
+        return key == null ? url : url + "&k=" + key;
+    }
+
     /** #EXT-X-KEY / #EXT-X-MAP 里的 URI="..." 也要走代理 */
-    private String rewriteUriAttr(String line, String baseUrl) throws Exception {
+    private String rewriteUriAttr(String line, String baseUrl, String key) throws Exception {
         Matcher matcher = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
         StringBuffer sb = new StringBuffer();
         while (matcher.find()) {
-            String replacement = "URI=\"/seg?u=" + encodeSeg(resolve(baseUrl, matcher.group(1))) + "\"";
+            String replacement = "URI=\"" + segUrl(resolve(baseUrl, matcher.group(1)), key) + "\"";
             matcher.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(sb);
         return sb.toString();
+    }
+
+    /**
+     * backurl 备线 origin 表（照 ds 5.2.5 altHosts）：候选地址里
+     * 路径首段和胜出者相同、origin 不同的，记下 origin。
+     * 分片路径在各 CDN 上一致，换 origin 拼同一路径就能拉。
+     */
+    static List<String> altOrigins(List<String> urls, String winner) {
+        List<String> origins = new ArrayList<>();
+        try {
+            String winnerOrigin = originOf(winner);
+            String winnerHead = pathHead(winner);
+            for (String url : urls) {
+                String origin = originOf(url);
+                if (origin == null || origin.equals(winnerOrigin)) continue;
+                if (!winnerHead.equals(pathHead(url))) continue;
+                if (!origins.contains(origin)) origins.add(origin);
+            }
+        } catch (Throwable ignored) {
+        }
+        return origins;
+    }
+
+    private static String originOf(String url) {
+        try {
+            URL parsed = new URL(url);
+            StringBuilder sb = new StringBuilder();
+            sb.append(parsed.getProtocol()).append("://").append(parsed.getHost());
+            if (parsed.getPort() >= 0) sb.append(':').append(parsed.getPort());
+            return sb.toString();
+        } catch (Throwable th) {
+            return null;
+        }
+    }
+
+    private static String pathHead(String url) {
+        try {
+            String path = new URL(url).getPath().replaceAll("^/+", "");
+            return path.split("/", 2)[0];
+        } catch (Throwable th) {
+            return "";
+        }
+    }
+
+    private static String pathOf(String url) {
+        try {
+            URL parsed = new URL(url);
+            String path = parsed.getPath();
+            return parsed.getQuery() == null ? path : path + "?" + parsed.getQuery();
+        } catch (Throwable th) {
+            return url;
+        }
     }
 
     private static String resolve(String baseUrl, String ref) throws Exception {
@@ -577,25 +781,49 @@ public final class YspGateway extends NanoHTTPD {
     }
 
     /**
-     * 分片拉取带重试（照原 APK relayTry）：上游分片 CDN 经常先回
-     * 403/502/空体，单次请求把错误码直接给播放器就是黑屏。
-     * 只认 200/206 且有体，最多 6 次，间隔 120ms 起递增。
+     * 分片拉取带重试 + backurl 备线换 origin（照 ds 5.2.5 fetchSegment）：
+     * 候选 = 原地址 + 备线 origin 拼同一路径，去重后逐个试，
+     * 不够 6 次就回原地址补重试。只认 200/206 且有体。
+     * 有备线时单次超时压短（首试 3.5 秒、中间 6 秒、末试 10 秒），
+     * 主线 CDN 卡死不拖着播放器一起等；没备线保持原来的 15 秒。
+     * 请求头带接口下发的 http_header（uid / user-agent）。
      */
-    private YspLive.HttpResult fetchSegment(String target, String range) {
+    private YspLive.HttpResult fetchSegment(String target, String range, String key) {
+        List<String> candidates = new ArrayList<>();
+        candidates.add(target);
+        List<String> alts = key == null ? null : BK_ALT_ORIGINS.get(key);
+        if (alts != null) {
+            for (String origin : alts) {
+                String alt = origin + pathOf(target);
+                if (!candidates.contains(alt)) candidates.add(alt);
+            }
+        }
+        boolean hasAlt = candidates.size() > 1;
+        while (candidates.size() < 6) candidates.add(target);
+        String defn = key == null ? null : LAST_GOOD_DEFN.get(key);
+        String[][] headers = mergedHeaders(SEG_HEADERS, key,
+                defn == null ? "fhd" : defn);
         YspLive.HttpResult last = null;
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < candidates.size(); i++) {
+            String candidate = candidates.get(i);
+            int timeout = !hasAlt ? 15000
+                    : i == 0 ? 3500 : i < candidates.size() - 1 ? 6000 : 10000;
             try {
                 YspLive.HttpResult result =
-                        YspLive.httpGet(target, SEG_HEADERS, 15000, range);
+                        YspLive.httpGet(candidate, headers, timeout, range);
                 last = result;
                 if ((result.code == 200 || result.code == 206)
                         && result.body != null && result.body.length > 0) {
+                    if (i > 0) {
+                        LOG.i("ysp seg failover ok key=" + key
+                                + " host=" + hostOf(candidate) + " try=" + (i + 1));
+                    }
                     return result;
                 }
             } catch (Throwable th) {
-                LOG.e("ysp seg fetch failed host=" + hostOf(target) + " " + th);
+                LOG.e("ysp seg fetch failed host=" + hostOf(candidate) + " " + th);
             }
-            if (i < 5) {
+            if (i < candidates.size() - 1) {
                 try {
                     Thread.sleep(120L + i * 100L);
                 } catch (InterruptedException e) {
@@ -616,7 +844,7 @@ public final class YspGateway extends NanoHTTPD {
     }
 
     /** 分片代理：带 qqlive UA + Referer 拉，不做域名白名单（只绑本机） */
-    private Response segment(String target, String range) throws Exception {
+    private Response segment(String target, String range, String key) throws Exception {
         String scheme = new URL(target).getProtocol();
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             return text(403, "scheme not allowed");
@@ -630,7 +858,7 @@ public final class YspGateway extends NanoHTTPD {
                         new ByteArrayInputStream(hit.body), hit.body.length);
             }
         }
-        YspLive.HttpResult result = fetchSegment(target, range);
+        YspLive.HttpResult result = fetchSegment(target, range, key);
         if (result == null || ((result.code != 200 && result.code != 206)
                 || result.body == null || result.body.length == 0)) {
             int code = result == null ? -1 : result.code;
@@ -642,7 +870,7 @@ public final class YspGateway extends NanoHTTPD {
         // 二级清单（master playlist 的 variant）也会走 /seg 进来：
         // 里面分片行必须再改写一遍，不然播放器拿相对路径去本机根目录找，404 黑屏
         if (result.body.length < 1024 * 1024 && result.bodyText().contains("#EXTM3U")) {
-            return playlistResponse(rewritePlaylist(result.bodyText(), result.finalUrl));
+            return playlistResponse(rewritePlaylist(result.bodyText(), result.finalUrl, key));
         }
         if (full) cacheSegment(target, result);
         String type = result.contentType == null ? "video/mp2t" : result.contentType;
@@ -727,7 +955,23 @@ public final class YspGateway extends NanoHTTPD {
     public static void onChannelBrowsing(String url) {
         try {
             String key = keyOfUrl(url);
-            if (key == null || YspChannels.OTT_BY_KEY.containsKey(key)) return;
+            if (key == null) return;
+            if (YspChannels.OTT_BY_KEY.containsKey(key)) {
+                // 央视清单代理后也能预取：防抖期间把清单备进 4 秒缓存，
+                // 停手起播直接命中，不用等网关同步拉清单
+                Long ottAt = OTT_PLAYLIST_AT.get(key);
+                if (ottAt != null
+                        && System.currentTimeMillis() - ottAt < OTT_PLAYLIST_CACHE_MS) {
+                    return;
+                }
+                YspGateway ottGw = instance;
+                if (ottGw == null) return;
+                Thread ottThread = new Thread(() -> ottGw.ottRefreshCoalesced(key),
+                        "ysp-ott-browse-prefetch");
+                ottThread.setDaemon(true);
+                ottThread.start();
+                return;
+            }
             if (inBackoff(key)) return;
             Long at = PLAYLIST_AT.get(key);
             if (at != null && System.currentTimeMillis() - at < PLAYLIST_CACHE_MS) return;
